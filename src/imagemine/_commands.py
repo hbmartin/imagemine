@@ -12,7 +12,12 @@ from ._character_mapping import (
 from ._config import _run_config_wizard
 from ._display import _show_character_mappings, _show_history, _show_styles
 from ._launchd import _write_launchd_plist
-from ._styles import _run_add_style, _run_remove_style
+from ._styles import (
+    _run_add_style,
+    _run_export_styles,
+    _run_import_styles,
+    _run_remove_style,
+)
 
 if TYPE_CHECKING:
     import argparse
@@ -47,6 +52,14 @@ def dispatch_subcommand(  # noqa: C901, PLR0911
 
     if args.remove_style:
         _run_remove_style(conn)
+        return True
+
+    if args.export_styles:
+        _run_export_styles(conn, args.export_styles)
+        return True
+
+    if args.import_styles:
+        _run_import_styles(conn, args.import_styles)
         return True
 
     if args.list_character_mappings:

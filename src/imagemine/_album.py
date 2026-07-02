@@ -6,9 +6,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-_IMAGE_SUFFIXES = frozenset(
-    {".gif", ".heic", ".heif", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"},
-)
+from ._constants import IMAGE_SUFFIXES as _IMAGE_SUFFIXES
 
 
 def _run_osascript(script: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -95,9 +93,14 @@ def _people_for_photo(photo_uuid: str) -> list[str]:
 
 def _random_photo_from_album(
     album_name: str,
+    exclude_ids: frozenset[str] = frozenset(),
     max_attempts: int = 10,
 ) -> tuple[str, str, pathlib.Path, list[str]]:
     """Export a random still image from a macOS Photos album.
+
+    Photos whose ID appears in *exclude_ids* (already used on previous runs)
+    are skipped while attempts remain; if every pick is excluded, the first
+    excluded pick is used as a fallback so the run still succeeds.
 
     Returns (exported_file_path, photos_item_id, export_dir, people_names).
     """
@@ -120,32 +123,61 @@ def _random_photo_from_album(
     end tell
 end run"""
 
-    for _ in range(max_attempts):
-        tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="imagemine_input_"))
-        result = _run_osascript(base_script, album_name, str(tmp_dir))
-        if result.returncode != 0:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            stderr = result.stderr.strip()
-            msg = f"Failed to fetch photo from album {album_name!r}: {stderr}"
-            raise RuntimeError(msg)
-        files = list(tmp_dir.iterdir())
-        if not files:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            msg = f"No photo exported from album {album_name!r}"
-            raise RuntimeError(msg)
-        exported = next(
-            (path for path in files if path.suffix.lower() in _IMAGE_SUFFIXES),
-            None,
-        )
-        if exported is None:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            continue
-        photo_id = result.stdout.strip()
-        people_names = _people_for_photo(photo_id)
-        return str(exported), photo_id, tmp_dir, people_names
+    fallback: tuple[str, str, pathlib.Path] | None = None
+    try:
+        for _ in range(max_attempts):
+            exported, photo_id, tmp_dir = _export_random_photo(
+                album_name,
+                base_script,
+            )
+            if exported is None:
+                continue
+            if photo_id in exclude_ids:
+                if fallback is None:
+                    fallback = (str(exported), photo_id, tmp_dir)
+                else:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                continue
+            if fallback is not None:
+                shutil.rmtree(fallback[2], ignore_errors=True)
+            return str(exported), photo_id, tmp_dir, _people_for_photo(photo_id)
+    except RuntimeError:
+        if fallback is not None:
+            shutil.rmtree(fallback[2], ignore_errors=True)
+        raise
+
+    if fallback is not None:
+        path, photo_id, tmp_dir = fallback
+        return path, photo_id, tmp_dir, _people_for_photo(photo_id)
 
     msg = (
         f"Could not find a non-video photo in album {album_name!r}"
         f" after {max_attempts} attempts"
     )
     raise RuntimeError(msg)
+
+
+def _export_random_photo(
+    album_name: str,
+    script: str,
+) -> tuple[pathlib.Path | None, str, pathlib.Path]:
+    """Run one export attempt; return (image_or_None, photo_id, export_dir)."""
+    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="imagemine_input_"))
+    result = _run_osascript(script, album_name, str(tmp_dir))
+    if result.returncode != 0:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        stderr = result.stderr.strip()
+        msg = f"Failed to fetch photo from album {album_name!r}: {stderr}"
+        raise RuntimeError(msg)
+    files = list(tmp_dir.iterdir())
+    if not files:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        msg = f"No photo exported from album {album_name!r}"
+        raise RuntimeError(msg)
+    exported = next(
+        (path for path in files if path.suffix.lower() in _IMAGE_SUFFIXES),
+        None,
+    )
+    if exported is None:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return exported, result.stdout.strip(), tmp_dir

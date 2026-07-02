@@ -206,3 +206,47 @@ def test_parse_args_image_path_parsed(monkeypatch) -> None:
     args = _parse_args()
     assert args.image_path == "sunset.jpg"
     assert args.launchd is None
+
+
+def test_parse_args_new_flag_defaults(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["imagemine", "photo.jpg"])
+    args = _parse_args()
+    assert args.input_dir is None
+    assert args.dry_run is False
+    assert args.reuse_description is False
+    assert args.from_run is None
+    assert args.count == 1
+    assert args.variations == 1
+    assert args.export_styles is None
+    assert args.import_styles is None
+
+
+def test_parse_args_new_flags_parse_values(monkeypatch) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "imagemine",
+            "photo.jpg",
+            "--dry-run",
+            "--reuse-description",
+            "--from-run",
+            "12",
+            "--count",
+            "3",
+            "--variations",
+            "2",
+            "--input-dir",
+            "/photos",
+            "--export-styles",
+            "styles.json",
+        ],
+    )
+    args = _parse_args()
+    assert args.dry_run is True
+    assert args.reuse_description is True
+    assert args.from_run == 12
+    assert args.count == 3
+    assert args.variations == 2
+    assert args.input_dir == "/photos"
+    assert args.export_styles == "styles.json"

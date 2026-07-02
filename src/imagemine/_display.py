@@ -10,6 +10,7 @@ from rich.bar import Bar
 from rich.panel import Panel
 from rich.table import Table
 
+from ._constants import CLAUDE_PRICING_PER_MTOK
 from ._db import get_all_character_mappings, get_recent_runs
 from ._styles import get_all_styles
 
@@ -17,6 +18,47 @@ if TYPE_CHECKING:
     import sqlite3
 
     from rich.console import Console
+
+
+def estimate_cost_usd(
+    model: str | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+) -> float | None:
+    """Estimate the USD cost of a description call from its token counts."""
+    if not model or input_tokens is None or output_tokens is None:
+        return None
+    for key, (input_price, output_price) in CLAUDE_PRICING_PER_MTOK.items():
+        if key in model:
+            return (input_tokens * input_price + output_tokens * output_price) / 1e6
+    return None
+
+
+def _format_status(status: str | None, error: str | None) -> str:
+    match status:
+        case "success":
+            return "[green]✓[/]"
+        case "error":
+            detail = f" {error}" if error else ""
+            return f"[red]✗{detail}[/]"
+        case "running":
+            return "[yellow]?[/]"
+        case _:
+            return "—"
+
+
+def _format_date(started_at: str | None) -> str:
+    if not started_at:
+        return "—"
+    try:
+        return (
+            datetime.fromisoformat(started_at)
+            .replace(tzinfo=UTC)
+            .astimezone()
+            .strftime("%Y-%m-%d %H:%M")
+        )
+    except ValueError:
+        return started_at
 
 
 def _show_history(conn: sqlite3.Connection, console: Console) -> None:
@@ -41,14 +83,28 @@ def _show_history(conn: sqlite3.Connection, console: Console) -> None:
     table.add_column("Date", style="dim", no_wrap=True)
     table.add_column("Source", style="cyan")
     table.add_column("Style", style="magenta")
+    table.add_column("Status")
     table.add_column("Desc", justify="right", style="yellow")
     table.add_column("Img", justify="right", style="yellow")
     table.add_column("Total", justify="right", style="yellow")
     table.add_column("", no_wrap=True)
+    table.add_column("Cost", justify="right", style="green")
     table.add_column("Output", style="green")
 
     for row in runs:
-        started_at, input_path, style, desc_ms, img_ms, output_path = row
+        (
+            started_at,
+            input_path,
+            style,
+            desc_ms,
+            img_ms,
+            output_path,
+            status,
+            error,
+            desc_model,
+            desc_input_tokens,
+            desc_output_tokens,
+        ) = row
         d_ms = _ms(desc_ms)
         i_ms = _ms(img_ms)
         desc_str = f"{d_ms / 1000:.1f}s" if d_ms else "—"
@@ -58,26 +114,22 @@ def _show_history(conn: sqlite3.Connection, console: Console) -> None:
         src = pathlib.Path(input_path).name if input_path else "—"
         out = pathlib.Path(output_path).name if output_path else "—"
         bar = Bar(max_total_ms, 0, total_ms, width=10, color="yellow")
-        if started_at:
-            try:
-                date_str = (
-                    datetime.fromisoformat(started_at)
-                    .replace(tzinfo=UTC)
-                    .astimezone()
-                    .strftime("%Y-%m-%d %H:%M")
-                )
-            except ValueError:
-                date_str = started_at
-        else:
-            date_str = "—"
+        cost = estimate_cost_usd(
+            desc_model,
+            int(desc_input_tokens) if desc_input_tokens is not None else None,
+            int(desc_output_tokens) if desc_output_tokens is not None else None,
+        )
+        cost_str = f"${cost:.4f}" if cost is not None else "—"
         table.add_row(
-            date_str,
+            _format_date(started_at),
             src,
             style or "—",
+            _format_status(status, error),
             desc_str,
             img_str,
             total_str,
             bar,
+            cost_str,
             out,
         )
     console.print(table)

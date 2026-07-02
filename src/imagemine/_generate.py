@@ -1,3 +1,6 @@
+
+from __future__ import annotations
+
 import pathlib
 import sys
 import time
@@ -8,6 +11,7 @@ from gemimg import GemImg, ImageGen
 from ._constants import DEFAULT_IMAGE_MODEL
 from ._db import avg_duration_ms, update_run
 from ._image import write_png_metadata
+from .errors import GenerationError
 
 DEFAULT_MODEL = DEFAULT_IMAGE_MODEL
 
@@ -51,7 +55,6 @@ def _run_generation(  # noqa: PLR0913
     aspect_ratio: str = "4:3",
     debug: bool = False,
     log: Callable[[str], None],
-    err: Callable[[str], None],
 ) -> str:
     """Generate image, validate output exists, update DB, return output path."""
     avg = avg_duration_ms(conn, "img_gen_ms")
@@ -71,24 +74,24 @@ def _run_generation(  # noqa: PLR0913
             aspect_ratio=aspect_ratio,
         )
     except Exception as e:
-        err(f"Image generation failed: {e}")
-        sys.exit(1)
+        msg = f"Image generation failed: {e}"
+        raise GenerationError(msg) from e
     img_gen_ms = round((time.monotonic() - t0) * 1000)
 
     if result is None:
-        err("Image generation returned no result.")
-        sys.exit(1)
+        msg = "Image generation returned no result."
+        raise GenerationError(msg)
 
     if not isinstance(result, ImageGen) or not result.image_path:
-        err(f"Image generation returned unexpected result: {result!r}")
-        sys.exit(1)
+        msg = f"Image generation returned unexpected result: {result!r}"
+        raise GenerationError(msg)
 
     output_path = str(output_dir / result.image_path)
     log(f"Image written to: {output_path}")
 
     if not pathlib.Path(output_path).exists():
-        err(f"Generated image not found at expected path: {output_path}")
-        sys.exit(1)
+        msg = f"Generated image not found at expected path: {output_path}"
+        raise GenerationError(msg)
 
     write_png_metadata(output_path, description)
 

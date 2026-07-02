@@ -17,6 +17,7 @@ class PhotosBackend(Protocol):
     def random_photo_from_album(
         self,
         album_name: str,
+        exclude_ids: frozenset[str] = ...,
     ) -> tuple[str, str, pathlib.Path, list[str]]:
         """Return (file_path, photo_id, export_dir, people_names)."""
         ...
@@ -35,8 +36,9 @@ class MacOSPhotosBackend:
     def random_photo_from_album(
         self,
         album_name: str,
+        exclude_ids: frozenset[str] = frozenset(),
     ) -> tuple[str, str, pathlib.Path, list[str]]:
-        return _random_photo_from_album(album_name)
+        return _random_photo_from_album(album_name, exclude_ids)
 
     def add_to_photos_album(
         self,

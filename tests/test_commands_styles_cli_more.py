@@ -19,6 +19,8 @@ def _base_args(**overrides) -> SimpleNamespace:
         "list_styles": False,
         "add_style": False,
         "remove_style": False,
+        "export_styles": None,
+        "import_styles": None,
         "choose_style": False,
         "list_character_mappings": False,
         "add_character_mapping": False,
@@ -106,7 +108,7 @@ def _printed_text(console: _FakeConsole) -> list[str]:
     return [str(args[0]) for args, _ in console.print_calls if args]
 
 
-def _wizard_answers(*explicit_values: str) -> iter[str]:
+def _wizard_answers(*explicit_values: str):
     padded_answers = list(explicit_values)
     padded_answers.extend([""] * (len(cfg._CONFIG_FIELDS) - len(padded_answers)))
     return iter(padded_answers)
@@ -436,6 +438,7 @@ def test_cli_main_runs_pipeline_with_resolved_values(
         config_path="~/imagemine.db",
         image_path="photo.jpg",
         input_album="cli-album",
+        input_dir=None,
         destination_album="cli-destination",
         desc_temp=0.4,
         img_temp=0.9,
@@ -445,6 +448,11 @@ def test_cli_main_runs_pipeline_with_resolved_values(
         fresh=True,
         aspect_ratio="16:9",
         debug=False,
+        dry_run=False,
+        reuse_description=False,
+        from_run=None,
+        count=1,
+        variations=1,
     )
     pipeline_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
     required_calls: list[tuple[str, str | None, object]] = []
@@ -491,7 +499,11 @@ def test_cli_main_runs_pipeline_with_resolved_values(
         "run_pipeline",
         lambda *args_, **kwargs: (
             pipeline_calls.append((args_, kwargs)),
-            SimpleNamespace(output_path="/tmp/out/generated.png", run_id=1),
+            SimpleNamespace(
+                output_path="/tmp/out/generated.png",
+                output_paths=("/tmp/out/generated.png",),
+                run_id=1,
+            ),
         )[1],
     )
 
@@ -505,6 +517,7 @@ def test_cli_main_runs_pipeline_with_resolved_values(
     ]
     assert option_calls == [
         ("INPUT_ALBUM", "cli-album", "INPUT_ALBUM"),
+        ("INPUT_DIR", None, "INPUT_DIR"),
         ("DESTINATION_ALBUM", "cli-destination", "DESTINATION_ALBUM"),
         ("DESCRIPTION_PROMPT_SUFFIX", None, "DESCRIPTION_PROMPT_SUFFIX"),
         ("GENERATION_PROMPT_SUFFIX", None, "GENERATION_PROMPT_SUFFIX"),
@@ -513,31 +526,32 @@ def test_cli_main_runs_pipeline_with_resolved_values(
     pipeline_args, pipeline_kwargs = pipeline_calls[0]
     assert pipeline_args[0] == ("db", pathlib.Path("~/imagemine.db").expanduser())
     assert pipeline_args[1] is fake_console
-    assert callable(pipeline_args[2])
-    assert pipeline_args[3] == 123.45
-    assert pipeline_args[4] == (tmp_path / "renders").resolve()
-    assert pipeline_kwargs["image_path"] == "photo.jpg"
-    assert pipeline_kwargs["input_album"] == "resolved-input_album"
-    assert pipeline_kwargs["destination_album"] == "resolved-destination_album"
-    assert pipeline_kwargs["desc_temp"] == 1.2
-    assert pipeline_kwargs["img_temp"] == 0.8
-    assert pipeline_kwargs["claude_model"] == "claude-override"
-    assert pipeline_kwargs["gemini_model"] == "gemini-override"
-    assert pipeline_kwargs["anthropic_api_key"] == "anthropic_api_key-value"
-    assert pipeline_kwargs["gemini_api_key"] == "gemini_api_key-value"
-    assert pipeline_kwargs["story"] == "story"
-    assert pipeline_kwargs["style"] == "custom style"
-    assert pipeline_kwargs["fresh"] is True
-    assert pipeline_kwargs["selected_style_names"] == ()
-    assert pipeline_kwargs["session_svg"] is True
-    assert pipeline_kwargs["desc_prompt_suffix"] == "resolved-description_prompt_suffix"
-    assert pipeline_kwargs["gen_prompt_suffix"] == "resolved-generation_prompt_suffix"
-    assert pipeline_kwargs["aspect_ratio"] == "resolved-aspect_ratio"
+    config = pipeline_args[2]
+    assert config.t_start == 123.45
+    assert config.output_dir == (tmp_path / "renders").resolve()
+    assert config.image_path == "photo.jpg"
+    assert config.input_album == "resolved-input_album"
+    assert config.input_dir is None
+    assert config.destination_album == "resolved-destination_album"
+    assert config.desc_temp == 1.2
+    assert config.img_temp == 0.8
+    assert config.claude_model == "claude-override"
+    assert config.gemini_model == "gemini-override"
+    assert config.anthropic_api_key == "anthropic_api_key-value"
+    assert config.gemini_api_key == "gemini_api_key-value"
+    assert config.story == "story"
+    assert config.style == "custom style"
+    assert config.fresh is True
+    assert config.selected_style_names == ()
+    assert config.session_svg is True
+    assert config.desc_prompt_suffix == "resolved-description_prompt_suffix"
+    assert config.gen_prompt_suffix == "resolved-generation_prompt_suffix"
+    assert config.aspect_ratio == "resolved-aspect_ratio"
     assert "progress" in pipeline_kwargs
     assert pipeline_kwargs["photos"] is backend
 
 
-def test_cli_main_err_prints_exception_when_called_during_handled_failure(
+def test_cli_main_err_prints_exception_when_pipeline_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
@@ -551,6 +565,7 @@ def test_cli_main_err_prints_exception_when_called_during_handled_failure(
         config_path=None,
         image_path=None,
         input_album=None,
+        input_dir=None,
         destination_album=None,
         desc_temp=None,
         img_temp=None,
@@ -560,6 +575,11 @@ def test_cli_main_err_prints_exception_when_called_during_handled_failure(
         fresh=False,
         aspect_ratio=None,
         debug=False,
+        dry_run=False,
+        reuse_description=False,
+        from_run=None,
+        count=1,
+        variations=1,
     )
 
     monkeypatch.setattr(cli, "Console", lambda **_kwargs: fake_console)
@@ -583,15 +603,14 @@ def test_cli_main_err_prints_exception_when_called_during_handled_failure(
         lambda *_args, **_kwargs: "key",
     )
 
-    def fake_run_pipeline(_conn, _console, err, *_args, **_kwargs) -> None:
-        try:
-            raise RuntimeError("boom")
-        except RuntimeError:
-            err("pipeline failed")
+    def fake_run_pipeline(*_args, **_kwargs) -> None:
+        raise cli.PipelineError("pipeline failed")
 
     monkeypatch.setattr(cli, "run_pipeline", fake_run_pipeline)
 
-    cli.main()
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
 
+    assert exc_info.value.code == 1
     assert fake_console.exception_calls == [{"show_locals": False}]
     assert any("pipeline failed" in text for text in _printed_text(fake_console))
