@@ -85,6 +85,10 @@ def test_show_history_formats_runs(monkeypatch) -> None:
     assert "$0.0060" in rendered
 
 
+def test_estimate_cost_matches_model_case_insensitively() -> None:
+    assert display.estimate_cost_usd("Claude-3-5-Sonnet", 1000, 200) == 0.006
+
+
 def test_show_styles_prints_empty_state(monkeypatch) -> None:
     console = Console(record=True)
 

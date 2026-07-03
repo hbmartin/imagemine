@@ -248,10 +248,7 @@ examples:
         "--style",
         default=None,
         metavar="PROMPT",
-        help=(
-            "Style prompt appended directly to the description."
-            " Shows the final prompt and exits without generating an image."
-        ),
+        help="Style prompt appended directly to the description.",
     )
     parser.add_argument(
         "--fresh",

@@ -28,8 +28,9 @@ def estimate_cost_usd(
     """Estimate the USD cost of a description call from its token counts."""
     if not model or input_tokens is None or output_tokens is None:
         return None
+    normalized_model = model.lower()
     for key, (input_price, output_price) in CLAUDE_PRICING_PER_MTOK.items():
-        if key in model:
+        if key in normalized_model:
             return (input_tokens * input_price + output_tokens * output_price) / 1e6
     return None
 

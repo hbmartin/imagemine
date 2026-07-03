@@ -454,8 +454,13 @@ The pipeline is importable: `run_pipeline` raises `imagemine.PipelineError` subc
 import pathlib
 from rich.console import Console
 
-from imagemine import PipelineConfig, PipelineError, init_db, run_pipeline
-from imagemine._progress import NullProgressReporter
+from imagemine import (
+    NullProgressReporter,
+    PipelineConfig,
+    PipelineError,
+    init_db,
+    run_pipeline,
+)
 
 conn = init_db(pathlib.Path.home() / ".imagemine.db")
 config = PipelineConfig(

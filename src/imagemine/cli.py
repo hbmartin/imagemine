@@ -7,7 +7,7 @@ import json
 import pathlib
 import sys
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from rich.console import Console
 
@@ -21,10 +21,18 @@ from ._config import (
 from ._constants import DEFAULT_DB_PATH, DEFAULT_DESCRIPTION_MODEL, DEFAULT_IMAGE_MODEL
 from ._db import init_db
 from ._photos import MacOSPhotosBackend
-from ._pipeline import PipelineConfig, run_pipeline
+from ._pipeline import PipelineConfig, PipelineResult, run_pipeline
 from ._progress import NullProgressReporter, RichProgressReporter
 from ._styles import _run_choose_style
 from .errors import PipelineError
+
+
+class _CompletedRun(NamedTuple):
+    """A successful pipeline result with CLI-observed elapsed time."""
+
+    result: PipelineResult
+    elapsed_s: float
+
 
 if TYPE_CHECKING:
     import argparse
@@ -32,7 +40,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ._photos import PhotosBackend
-    from ._pipeline import PipelineResult
 
 
 def _resolve_photos_backend(
@@ -71,10 +78,13 @@ def _resolve_input_sources(
         "INPUT_DIR",
         env_key="INPUT_DIR",
     )
-    if args.input_dir is not None:
-        input_album = None
-    elif input_album is not None:
+    if args.input_album is not None:
         input_dir = None
+    elif args.input_dir is not None:
+        input_album = None
+    elif input_album is not None and input_dir is not None:
+        err("INPUT_ALBUM and INPUT_DIR are both configured; set only one.")
+        sys.exit(1)
     return input_album, input_dir
 
 
@@ -178,10 +188,10 @@ def _build_config(
 
 def _run_payload(
     conn: sqlite3.Connection,
-    result: PipelineResult,
-    t_start: float,
+    completed_run: _CompletedRun,
 ) -> dict[str, object]:
     """Build the JSON payload for one pipeline result."""
+    result = completed_run.result
     run_data = conn.execute(
         "SELECT desc_gen_ms, img_gen_ms, generated_description, style"
         " FROM runs WHERE id = ?",
@@ -196,22 +206,22 @@ def _run_payload(
         "style": run_style,
         "desc_gen_ms": desc_ms,
         "img_gen_ms": img_ms,
-        "total_s": round(time.monotonic() - t_start, 2),
+        "total_s": round(completed_run.elapsed_s, 2),
     }
 
 
 def _emit_output(
     conn: sqlite3.Connection,
     args: argparse.Namespace,
-    results: list[PipelineResult],
-    t_start: float,
+    completed_runs: list[_CompletedRun],
 ) -> None:
     """Print machine-readable output for --json / --silent modes."""
     if args.json_output:
-        payloads = [_run_payload(conn, result, t_start) for result in results]
+        payloads = [_run_payload(conn, run) for run in completed_runs]
         print(json.dumps(payloads[0] if len(payloads) == 1 else payloads))
     elif args.silent:
-        for result in results:
+        for run in completed_runs:
+            result = run.result
             for output_path in result.output_paths:
                 print(output_path)
 
@@ -256,25 +266,26 @@ def main() -> None:
         err=err,
     )
 
-    results: list[PipelineResult] = []
-    for index in range(args.count):
-        run_config = (
-            dataclasses.replace(config, t_start=time.monotonic()) if index else config
-        )
+    completed_runs: list[_CompletedRun] = []
+    for _ in range(args.count):
+        run_start = time.monotonic()
+        run_config = dataclasses.replace(config, t_start=run_start)
         try:
-            results.append(
-                run_pipeline(
-                    conn,
-                    console,
-                    run_config,
-                    progress=progress,
-                    photos=photos,
-                ),
+            result = run_pipeline(
+                conn,
+                console,
+                run_config,
+                progress=progress,
+                photos=photos,
             )
         except PipelineError as e:
             err(str(e))
+        else:
+            completed_runs.append(
+                _CompletedRun(result, time.monotonic() - run_start),
+            )
 
-    if not results:
+    if not completed_runs:
         sys.exit(1)
 
-    _emit_output(conn, args, results, t_start)
+    _emit_output(conn, args, completed_runs)

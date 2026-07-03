@@ -174,6 +174,8 @@ def test_json_output_with_count_prints_list(monkeypatch, tmp_path, capsys) -> No
     _patch_common(monkeypatch, cli, args)
 
     run_ids = iter((1, 2))
+    monotonic_values = iter((0.0, 1.0, 1.5, 2.0, 2.25))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(monotonic_values))
     monkeypatch.setattr(
         cli,
         "run_pipeline",
@@ -194,6 +196,7 @@ def test_json_output_with_count_prints_list(monkeypatch, tmp_path, capsys) -> No
     data = json.loads(capsys.readouterr().out)
     assert isinstance(data, list)
     assert [entry["run_id"] for entry in data] == [1, 2]
+    assert [entry["total_s"] for entry in data] == [0.5, 0.25]
 
 
 def test_silent_prints_only_paths(monkeypatch, tmp_path, capsys) -> None:

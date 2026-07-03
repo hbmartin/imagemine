@@ -80,6 +80,22 @@ def test_import_styles_rejects_invalid_entry(conn, tmp_path) -> None:
         styles.import_styles(conn, path)
 
 
+def test_import_styles_rejects_invalid_entry_without_partial_writes(
+    conn,
+    tmp_path,
+) -> None:
+    path = tmp_path / "styles.json"
+    path.write_text(
+        '[{"name": "Atomic", "description": "valid"}, {"name": "Broken"}]',
+    )
+
+    with pytest.raises(ValueError, match="Invalid style entry"):
+        styles.import_styles(conn, path)
+
+    names = [name for name, *_ in styles.get_all_styles(conn)]
+    assert "Atomic" not in names
+
+
 def test_run_import_styles_exits_on_bad_file(conn, tmp_path, monkeypatch) -> None:
     fake_console = SimpleNamespace(print=lambda *_a, **_k: None)
     monkeypatch.setattr(styles, "Console", lambda: fake_console)

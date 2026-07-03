@@ -93,7 +93,7 @@ def _people_for_photo(photo_uuid: str) -> list[str]:
 
 def _random_photo_from_album(
     album_name: str,
-    exclude_ids: frozenset[str] = frozenset(),
+    exclude_ids: frozenset[str] | None = None,
     max_attempts: int = 10,
 ) -> tuple[str, str, pathlib.Path, list[str]]:
     """Export a random still image from a macOS Photos album.
@@ -123,6 +123,7 @@ def _random_photo_from_album(
     end tell
 end run"""
 
+    skipped_ids = exclude_ids or frozenset()
     fallback: tuple[str, str, pathlib.Path] | None = None
     try:
         for _ in range(max_attempts):
@@ -132,7 +133,7 @@ end run"""
             )
             if exported is None:
                 continue
-            if photo_id in exclude_ids:
+            if photo_id in skipped_ids:
                 if fallback is None:
                     fallback = (str(exported), photo_id, tmp_dir)
                 else:

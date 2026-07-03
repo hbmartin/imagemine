@@ -133,6 +133,14 @@ def test_update_run_sets_multiple_fields(conn) -> None:
     assert row[1] == expected_temp
 
 
+def test_update_run_no_fields_is_noop(conn) -> None:
+    run_id = insert_run(conn, "/photo.jpg")
+
+    update_run(conn, run_id)
+
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+
+
 # ---------------------------------------------------------------------------
 # lookup_description
 # ---------------------------------------------------------------------------
@@ -388,9 +396,14 @@ def test_update_run_rejects_unknown_columns(conn) -> None:
 
 def test_get_run_source_returns_path_and_description(conn) -> None:
     run_id = insert_run(conn, "/photo.jpg")
-    update_run(conn, run_id, generated_description="story")
+    update_run(
+        conn,
+        run_id,
+        generated_description="story",
+        description_model_name="claude-source",
+    )
 
-    assert get_run_source(conn, run_id) == ("/photo.jpg", "story")
+    assert get_run_source(conn, run_id) == ("/photo.jpg", "story", "claude-source")
     assert get_run_source(conn, 999) is None
 
 
