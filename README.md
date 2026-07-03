@@ -21,6 +21,8 @@ Transform any photo into something new. imagemine uses Claude to write a surreal
 - [Character Mappings](#character-mappings)
 - [Configuration](#configuration)
 - [Apple TV screensaver](#apple-tv-screensaver)
+- [Scheduled runs on Linux and Windows](#scheduled-runs-on-linux-and-windows)
+- [Shell completions](#shell-completions)
 - [Development](#development)
 - [Legal](#legal)
 
@@ -80,8 +82,9 @@ imagemine --config
 
 | Flag                  | Default    | Description                                              |
 | --------------------- | ---------- | -------------------------------------------------------- |
-| `image_path`          | —          | Path to input image (omit to use `--input-album`)        |
+| `image_path`          | —          | Path to input image (omit to use `--input-album` or `--input-dir`) |
 | `--input-album`       | DB / env   | macOS Photos album to pick a random input image from     |
+| `--input-dir PATH`    | DB / env   | Directory to pick a random input image from (works on any OS); never-used images are preferred |
 | `--output-dir`        | `.`        | Directory to save the generated image                    |
 | `--desc-temp`         | DB / `1.0` | Sampling temperature for Claude description generation   |
 | `--img-temp`          | DB / `1.0` | Sampling temperature for Gemini image generation         |
@@ -89,20 +92,30 @@ imagemine --config
 | `--style PROMPT`      | —          | Use PROMPT as the style instead of a randomly selected one from the database                        |
 | `--fresh`             | off        | Pick style randomly from the least-used styles (ignored when `--style` is given)                    |
 | `--choose-style`      | off        | Interactively pick style(s) from a numbered table before running the pipeline                       |
+| `--dry-run`           | off        | Stop after the describe and style steps and show the final prompt without generating an image       |
+| `--reuse-description` | off        | Reuse the latest cached description for this input image and Claude model instead of calling Claude again |
+| `--from-run ID`       | —          | Reuse the description (and input image, unless one is given) from a previous run shown in `--history` |
+| `--count N`           | `1`        | Run the full pipeline N times                             |
+| `--variations N`      | `1`        | Generate N images from a single description (one Claude call, N Gemini calls) |
 | `--list-styles`       | —          | Show all styles in the database as a table and exit      |
 | `--add-style`         | —          | Interactively add a new style to the database and exit   |
 | `--remove-style`      | —          | Interactively select and remove styles from the database and exit |
+| `--export-styles PATH`| —          | Write all styles to PATH as JSON and exit                |
+| `--import-styles PATH`| —          | Load styles from a JSON file created by `--export-styles` and exit |
 | `--aspect-ratio RATIO`| DB / env / `4:3` | Aspect ratio for generated image (see [supported ratios](https://ai.google.dev/gemini-api/docs/image-generation#aspect_ratios_and_image_size), e.g. `1:1`, `3:4`, `4:3`, `9:16`, `16:9`) |
 | `--add-character-mapping` | — | Interactively add a character name mapping and exit |
 | `--remove-character-mapping` | — | Interactively remove character name mapping(s) and exit |
 | `--list-character-mappings` | — | Show all character name mappings and exit |
 | `--destination-album` | DB / env   | macOS Photos album to import the generated image into    |
-| `--silent`            | off        | Suppress Rich UI; only print the output file path        |
+| `--silent`            | off        | Suppress Rich UI; only print the output file path(s)     |
 | `--json`              | off        | Output run results as JSON (suppresses Rich UI)          |
 | `--config`            | —          | Interactively configure settings and exit                |
 | `--history`           | —          | Show recent runs as a table and exit                     |
 | `--config-path`       | `~/.imagemine.db` | Path to the SQLite database file                  |
 | `--launchd [MINUTES]` | —          | Write a launchd plist to `~/Library/LaunchAgents/imagemine.plist` that runs imagemine on the given interval; omit `MINUTES` to be prompted. Prints the `launchctl` command to activate it. |
+| `--print-completion {bash,zsh,tcsh}` | — | Print a shell completion script and exit |
+
+`--input-album` and `--input-dir` are mutually exclusive. When picking from an album or a directory, photos that were never used on a previous run are preferred, so scheduled runs keep transforming fresh material.
 
 ### Examples
 
@@ -112,6 +125,24 @@ imagemine sunset.jpg
 
 # Pick a random photo from a Photos album
 imagemine --input-album "Camera Roll"
+
+# Pick a random photo from a directory (works on Linux/Windows too)
+imagemine --input-dir ~/Pictures/inbox
+
+# Preview the prompt without paying for image generation
+imagemine photo.jpg --dry-run
+
+# Iterate on styles without a new Claude call
+imagemine photo.jpg --reuse-description --style "Vaporwave"
+
+# Re-run a previous run's story with a different temperature
+imagemine --from-run 42 --img-temp 0.6
+
+# Generate 3 images from one description (one Claude call, 3 Gemini calls)
+imagemine photo.jpg --variations 3
+
+# Run the whole pipeline 5 times
+imagemine --input-album "Camera Roll" --count 5
 
 # Custom output directory
 imagemine photo.jpg --output-dir ~/Desktop/imagemine-out
@@ -203,6 +234,15 @@ imagemine --remove-style
 
 Displays a numbered table of all styles. Enter one or more numbers (e.g. `1` or `1,3,5`), review the confirmation prompt, and confirm to delete.
 
+### Sharing style libraries
+
+```sh
+imagemine --export-styles styles.json
+imagemine --import-styles styles.json
+```
+
+`--export-styles` writes every style as a JSON list of `{"name": ..., "description": ...}` objects. `--import-styles` upserts each entry by name (existing usage counts are preserved), so you can back up your library or share it with others.
+
 ## Character Mappings
 
 When imagemine picks a photo from a macOS Photos album, it reads any face-detection names associated with the photo. Character mappings let you rename these before they reach the AI prompt — for example, mapping "John Smith" to "Captain America".
@@ -249,8 +289,19 @@ The wizard walks through each key in order, pre-populates non-secret fields with
 | `CLAUDE_MODEL`      | Claude model to use for description (default: `claude-sonnet-4-6`) |
 | `GEMINI_MODEL`      | Gemini model to use for image generation (default: `gemini-3-pro-image-preview`) |
 | `INPUT_ALBUM`       | macOS Photos album to pick a random input image from         |
+| `INPUT_DIR`         | Directory to pick a random input image from                  |
 | `DESTINATION_ALBUM` | macOS Photos album name to import generated images into      |
 | `ASPECT_RATIO`      | Aspect ratio for generated images (default: `4:3`); must be a ratio listed at [the Gemini docs](https://ai.google.dev/gemini-api/docs/image-generation#aspect_ratios_and_image_size) |
+
+### Cutting the description cost
+
+The description step is a short creative-writing task, so a smaller Claude model works well. Set `CLAUDE_MODEL` to `claude-haiku-4-5` (roughly a third of the per-token price of the default Sonnet model) to make scheduled runs cheaper:
+
+```sh
+CLAUDE_MODEL=claude-haiku-4-5 imagemine photo.jpg
+```
+
+Each run records the Claude token counts, and `--history` shows the estimated description cost per run.
 
 ## Apple TV screensaver
 
@@ -297,7 +348,50 @@ launchctl load ~/Library/LaunchAgents/imagemine.plist
 2. Navigate to **Shared Albums** or **Albums** at the top of the screen.
 3. Select the output album (`imagemine`), then select **Set as Screen Saver** and confirm.
 
-New images added to the shared album will appear in the screensaver automatically.
+New images added to the shared album will appear in the screensaver automatically. Album photos that were never used before are preferred when picking, so the screensaver keeps getting fresh transformations instead of re-processing the same shots.
+
+## Scheduled runs on Linux and Windows
+
+`--input-dir` gives non-macOS users the same "scheduled surprise" workflow: point it at a directory of photos and pair it with cron or a systemd timer.
+
+```sh
+# Configure once
+imagemine --config   # set API keys and INPUT_DIR
+
+# cron: one image every 30 minutes
+*/30 * * * * imagemine --output-dir ~/Pictures/imagemine-out --silent >> ~/imagemine.log 2>&1
+```
+
+Or with a systemd user timer (`~/.config/systemd/user/imagemine.timer` + `.service`):
+
+```ini
+# imagemine.service
+[Service]
+ExecStart=%h/.local/bin/imagemine --output-dir %h/Pictures/imagemine-out --silent
+
+# imagemine.timer
+[Timer]
+OnUnitActiveSec=30min
+OnBootSec=5min
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user enable --now imagemine.timer
+```
+
+Use `imagemine --history` to check on scheduled runs: each run records a success/error status (with the error message) alongside timing and estimated cost.
+
+## Shell completions
+
+Generate a completion script for your shell with `--print-completion`:
+
+```sh
+imagemine --print-completion bash | sudo tee /etc/bash_completion.d/imagemine
+imagemine --print-completion zsh > ~/.zsh/completions/_imagemine
+```
 
 ## Development
 
@@ -343,8 +437,38 @@ Every run is recorded in `~/.imagemine.db` by default. Use `--config-path` to sp
 | `img_gen_ms`             | Image generation time in milliseconds                        |
 | `input_album_photo_id`   | Photos item ID when input was selected from an album         |
 | `style`                  | Visual style applied to the image prompt                     |
+| `status`                 | `running`, `success`, or `error`                             |
+| `error`                  | Error message when the run failed                            |
+| `desc_input_tokens`      | Claude input tokens used for description generation          |
+| `desc_output_tokens`     | Claude output tokens used for description generation         |
 
-A new description is generated from Claude on every run.
+The database uses SQLite WAL mode with a 5-second busy timeout, so an overlapping scheduled (launchd/cron) run and a manual run don't fail with "database is locked".
+
+A new description is generated from Claude on every run unless `--reuse-description` or `--from-run ID` is given.
+
+### Using imagemine as a library
+
+The pipeline is importable: `run_pipeline` raises `imagemine.PipelineError` subclasses (`InputError`, `ResizeError`, `DescriptionError`, `GenerationError`) instead of exiting the process, so failures can be handled programmatically.
+
+```python
+import pathlib
+from rich.console import Console
+
+from imagemine import PipelineConfig, PipelineError, init_db, run_pipeline
+from imagemine._progress import NullProgressReporter
+
+conn = init_db(pathlib.Path.home() / ".imagemine.db")
+config = PipelineConfig(
+    output_dir=pathlib.Path("out"),
+    image_path="photo.jpg",
+    anthropic_api_key="sk-ant-...",
+    gemini_api_key="AI...",
+)
+try:
+    result = run_pipeline(conn, Console(), config, progress=NullProgressReporter())
+except PipelineError as e:
+    print(f"failed: {e}")
+```
 
 ### Terminal UI
 
@@ -355,7 +479,7 @@ imagemine uses [Rich](https://github.com/Textualize/rich) for its terminal outpu
 - **Description panel** renders the generated story as formatted Markdown inside a cyan-bordered panel
 - **Style tree** shows the randomly selected style with its full description
 - **Summary panel** displays source file, style, per-step timing, total wall time, and output path
-- **`--history` table** lists recent runs with per-step timing, total time, and a proportional sparkline bar
+- **`--history` table** lists recent runs with success/error status, per-step timing, total time, a proportional sparkline bar, and the estimated Claude cost
 - **`--session-svg`** saves a styled SVG of the entire terminal session alongside the generated image
 - **Error tracebacks** are rendered with Rich syntax highlighting when an API call fails
 

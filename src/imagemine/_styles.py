@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import pathlib
 import sys
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -223,6 +225,60 @@ def remove_style(conn: sqlite3.Connection, name: str) -> None:
     """Delete a style by name."""
     conn.execute("DELETE FROM styles WHERE name = ?", (name,))
     conn.commit()
+
+
+def export_styles(conn: sqlite3.Connection, path: pathlib.Path) -> int:
+    """Write all styles to *path* as a JSON list; return the count."""
+    entries = [
+        {"name": name, "description": description}
+        for name, description, _, _ in get_all_styles(conn)
+    ]
+    path.write_text(json.dumps(entries, indent=2) + "\n")
+    return len(entries)
+
+
+def import_styles(conn: sqlite3.Connection, path: pathlib.Path) -> int:
+    """Load styles from a JSON list written by export_styles; return the count."""
+    entries = json.loads(path.read_text())
+    if not isinstance(entries, list):
+        msg = "Style file must contain a JSON list of {name, description} objects"
+        raise TypeError(msg)
+    imported = 0
+    for entry in entries:
+        match entry:
+            case {"name": str(name), "description": str(description)} if (
+                name.strip() and description.strip()
+            ):
+                add_style(conn, name.strip(), description.strip())
+                imported += 1
+            case _:
+                msg = f"Invalid style entry: {entry!r}"
+                raise ValueError(msg)
+    return imported
+
+
+def _run_export_styles(conn: sqlite3.Connection, raw_path: str) -> None:
+    """Export the style library to a JSON file and report the result."""
+    console = Console()
+    path = pathlib.Path(raw_path).expanduser()
+    try:
+        count = export_styles(conn, path)
+    except OSError as e:
+        console.print(f"[bold red]Error:[/] Failed to write {raw_path}: {e}")
+        sys.exit(1)
+    console.print(f"  [green]✓[/] Exported {count} style(s) to [cyan]{path}[/]")
+
+
+def _run_import_styles(conn: sqlite3.Connection, raw_path: str) -> None:
+    """Import styles from a JSON file and report the result."""
+    console = Console()
+    path = pathlib.Path(raw_path).expanduser()
+    try:
+        count = import_styles(conn, path)
+    except (OSError, TypeError, ValueError) as e:
+        console.print(f"[bold red]Error:[/] Failed to import {raw_path}: {e}")
+        sys.exit(1)
+    console.print(f"  [green]✓[/] Imported {count} style(s) from [cyan]{path}[/]")
 
 
 def increment_style_count(conn: sqlite3.Connection, name: str) -> None:

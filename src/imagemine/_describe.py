@@ -1,14 +1,18 @@
+
+from __future__ import annotations
+
 import pathlib
 import sys
 import tempfile
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import anthropic
 from anthropic.types.beta import BetaTextBlock
 
 from ._constants import DEFAULT_DESCRIPTION_MODEL
 from ._db import avg_duration_ms, update_run
+from .errors import DescriptionError
 
 DEFAULT_MODEL = DEFAULT_DESCRIPTION_MODEL
 
@@ -54,6 +58,14 @@ Rules for the IMAGE description:
 """
 
 
+class DescriptionResult(NamedTuple):
+    """A generated description plus its token usage."""
+
+    text: str
+    input_tokens: int | None
+    output_tokens: int | None
+
+
 def describe_image(  # noqa: PLR0913
     image: Image.Image,
     temperature: float = 2.0,
@@ -63,7 +75,7 @@ def describe_image(  # noqa: PLR0913
     story: str | None = None,
     prompt_suffix: str | None = None,
     debug: bool = False,
-) -> str:
+) -> DescriptionResult:
     client = anthropic.Anthropic(api_key=api_key)
 
     with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
@@ -113,9 +125,12 @@ def describe_image(  # noqa: PLR0913
     finally:
         client.beta.files.delete(uploaded.id, betas=["files-api-2025-04-14"])
 
+    usage = getattr(response, "usage", None)
+    input_tokens = getattr(usage, "input_tokens", None)
+    output_tokens = getattr(usage, "output_tokens", None)
     for block in response.content:
         if isinstance(block, BetaTextBlock):
-            return block.text
+            return DescriptionResult(block.text, input_tokens, output_tokens)
     msg = "No text block found in response"
     raise TypeError(msg)
 
@@ -133,7 +148,6 @@ def _get_description(  # noqa: PLR0913
     people_names: list[str] | None = None,
     debug: bool = False,
     log: Callable[[str], None],
-    err: Callable[[str], None],
 ) -> str:
     """Return a description, freshly generated."""
     if people_names:
@@ -147,7 +161,7 @@ def _get_description(  # noqa: PLR0913
     log(f"Generating storyline with Claude...{avg_str}")
     t0 = time.monotonic()
     try:
-        description = describe_image(
+        result = describe_image(
             image,
             temperature=desc_temp,
             api_key=api_key,
@@ -157,15 +171,21 @@ def _get_description(  # noqa: PLR0913
             debug=debug,
         )
     except Exception as e:
-        err(f"Description generation failed: {e}")
-        sys.exit(1)
+        msg = f"Description generation failed: {e}"
+        raise DescriptionError(msg) from e
     desc_gen_ms = round((time.monotonic() - t0) * 1000)
+    token_fields: dict[str, int] = {}
+    if result.input_tokens is not None:
+        token_fields["desc_input_tokens"] = result.input_tokens
+    if result.output_tokens is not None:
+        token_fields["desc_output_tokens"] = result.output_tokens
     update_run(
         conn,
         run_id,
-        generated_description=description,
+        generated_description=result.text,
         description_model_name=model,
         desc_temp=desc_temp,
         desc_gen_ms=desc_gen_ms,
+        **token_fields,
     )
-    return description
+    return result.text

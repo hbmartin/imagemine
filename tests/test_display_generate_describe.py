@@ -9,6 +9,8 @@ from rich.console import Console
 import imagemine._describe as describe
 import imagemine._display as display
 import imagemine._generate as generate
+from imagemine._describe import DescriptionResult
+from imagemine.errors import DescriptionError, GenerationError
 
 
 def test_module_main_delegates_to_cli(monkeypatch) -> None:
@@ -45,11 +47,21 @@ def test_show_history_formats_runs(monkeypatch) -> None:
             "1500",
             "500",
             "/tmp/out.png",
+            "success",
+            None,
+            "claude-sonnet-4-6",
+            1000,
+            200,
         ),
         (
             "invalid-date",
             None,
             None,
+            None,
+            None,
+            None,
+            "error",
+            "boom",
             None,
             None,
             None,
@@ -68,6 +80,9 @@ def test_show_history_formats_runs(monkeypatch) -> None:
     assert "2.0s" in rendered
     assert "out.png" in rendered
     assert "invalid-date" in rendered
+    assert "✓" in rendered
+    assert "✗ boom" in rendered
+    assert "$0.0060" in rendered
 
 
 def test_show_styles_prints_empty_state(monkeypatch) -> None:
@@ -118,7 +133,19 @@ def test_show_styles_handles_none_created_at(monkeypatch) -> None:
 def test_show_history_handles_none_timestamps(monkeypatch) -> None:
     console = Console(record=True, width=200)
     runs = [
-        (None, "/tmp/photo.jpg", "Ink", "100", "200", "/tmp/out.png"),
+        (
+            None,
+            "/tmp/photo.jpg",
+            "Ink",
+            "100",
+            "200",
+            "/tmp/out.png",
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
     ]
 
     monkeypatch.setattr(display, "get_recent_runs", lambda _conn: runs)
@@ -300,7 +327,6 @@ def test_run_generation_updates_db_and_metadata(monkeypatch, tmp_path) -> None:
         output_dir=output_dir,
         model="gemini-custom",
         log=logs.append,
-        err=lambda _msg: None,
     )
 
     assert result == str(output_path)
@@ -322,8 +348,7 @@ def test_run_generation_updates_db_and_metadata(monkeypatch, tmp_path) -> None:
     ]
 
 
-def test_run_generation_exits_on_generation_exception(monkeypatch, tmp_path) -> None:
-    errors = []
+def test_run_generation_raises_on_generation_exception(monkeypatch, tmp_path) -> None:
     output_dir = tmp_path / "out"
     output_dir.mkdir()
 
@@ -334,7 +359,7 @@ def test_run_generation_exits_on_generation_exception(monkeypatch, tmp_path) -> 
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(GenerationError, match="Image generation failed: boom"):
         generate._run_generation(
             object(),
             5,
@@ -344,22 +369,17 @@ def test_run_generation_exits_on_generation_exception(monkeypatch, tmp_path) -> 
             api_key="api-key",
             output_dir=output_dir,
             log=lambda _msg: None,
-            err=errors.append,
         )
 
-    assert exc_info.value.code == 1
-    assert errors == ["Image generation failed: boom"]
 
-
-def test_run_generation_exits_when_result_is_none(monkeypatch, tmp_path) -> None:
-    errors = []
+def test_run_generation_raises_when_result_is_none(monkeypatch, tmp_path) -> None:
     output_dir = tmp_path / "out"
     output_dir.mkdir()
 
     monkeypatch.setattr(generate, "avg_duration_ms", lambda _conn, _column: None)
     monkeypatch.setattr(generate, "generate_image", lambda *_args, **_kwargs: None)
 
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(GenerationError, match="returned no result"):
         generate._run_generation(
             object(),
             5,
@@ -369,15 +389,10 @@ def test_run_generation_exits_when_result_is_none(monkeypatch, tmp_path) -> None
             api_key="api-key",
             output_dir=output_dir,
             log=lambda _msg: None,
-            err=errors.append,
         )
 
-    assert exc_info.value.code == 1
-    assert errors == ["Image generation returned no result."]
 
-
-def test_run_generation_exits_on_unexpected_result(monkeypatch, tmp_path) -> None:
-    errors = []
+def test_run_generation_raises_on_unexpected_result(monkeypatch, tmp_path) -> None:
     output_dir = tmp_path / "out"
     output_dir.mkdir()
 
@@ -393,7 +408,7 @@ def test_run_generation_exits_on_unexpected_result(monkeypatch, tmp_path) -> Non
         lambda *_args, **_kwargs: FakeImageGen(None),
     )
 
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(GenerationError, match="returned unexpected result"):
         generate._run_generation(
             object(),
             5,
@@ -403,16 +418,10 @@ def test_run_generation_exits_on_unexpected_result(monkeypatch, tmp_path) -> Non
             api_key="api-key",
             output_dir=output_dir,
             log=lambda _msg: None,
-            err=errors.append,
         )
 
-    assert exc_info.value.code == 1
-    assert len(errors) == 1
-    assert errors[0].startswith("Image generation returned unexpected result:")
 
-
-def test_run_generation_exits_when_output_is_missing(monkeypatch, tmp_path) -> None:
-    errors = []
+def test_run_generation_raises_when_output_is_missing(monkeypatch, tmp_path) -> None:
     output_dir = tmp_path / "out"
     output_dir.mkdir()
 
@@ -428,7 +437,7 @@ def test_run_generation_exits_when_output_is_missing(monkeypatch, tmp_path) -> N
         lambda *_args, **_kwargs: FakeImageGen("missing.png"),
     )
 
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(GenerationError, match="not found at expected path"):
         generate._run_generation(
             object(),
             5,
@@ -438,13 +447,7 @@ def test_run_generation_exits_when_output_is_missing(monkeypatch, tmp_path) -> N
             api_key="api-key",
             output_dir=output_dir,
             log=lambda _msg: None,
-            err=errors.append,
         )
-
-    assert exc_info.value.code == 1
-    assert errors == [
-        f"Generated image not found at expected path: {output_dir / 'missing.png'}",
-    ]
 
 
 def test_describe_image_uploads_and_returns_text(monkeypatch) -> None:
@@ -467,7 +470,10 @@ def test_describe_image_uploads_and_returns_text(monkeypatch) -> None:
     class FakeMessages:
         def create(self, **kwargs):
             create_calls.append(kwargs)
-            return SimpleNamespace(content=[FakeBetaTextBlock("story text")])
+            return SimpleNamespace(
+                content=[FakeBetaTextBlock("story text")],
+                usage=SimpleNamespace(input_tokens=11, output_tokens=22),
+            )
 
     class FakeClient:
         def __init__(self) -> None:
@@ -491,7 +497,9 @@ def test_describe_image_uploads_and_returns_text(monkeypatch) -> None:
         story="Extra detail",
     )
 
-    assert result == "story text"
+    assert result.text == "story text"
+    assert result.input_tokens == 11
+    assert result.output_tokens == 22
     uploaded_file, betas = uploaded_paths[0]
     assert uploaded_file.suffix == ".jpg"
     assert betas == ("files-api-2025-04-14",)
@@ -594,7 +602,7 @@ def test_get_description_updates_db(monkeypatch) -> None:
     monkeypatch.setattr(
         describe,
         "describe_image",
-        lambda *_args, **_kwargs: "story text",
+        lambda *_args, **_kwargs: DescriptionResult("story text", 100, 50),
     )
     monkeypatch.setattr(
         describe,
@@ -616,7 +624,6 @@ def test_get_description_updates_db(monkeypatch) -> None:
         model="claude-custom",
         story="story prompt",
         log=logs.append,
-        err=lambda _msg: None,
     )
 
     assert result == "story text"
@@ -629,6 +636,8 @@ def test_get_description_updates_db(monkeypatch) -> None:
                 "description_model_name": "claude-custom",
                 "desc_temp": 1.2,
                 "desc_gen_ms": 1500,
+                "desc_input_tokens": 100,
+                "desc_output_tokens": 50,
             },
         ),
     ]
@@ -641,7 +650,8 @@ def test_get_description_passes_prompt_suffix(monkeypatch) -> None:
     monkeypatch.setattr(
         describe,
         "describe_image",
-        lambda *_args, **kwargs: describe_calls.append(kwargs) or "story text",
+        lambda *_args, **kwargs: describe_calls.append(kwargs)
+        or DescriptionResult("story text", None, None),
     )
     monkeypatch.setattr(describe, "update_run", lambda _conn, run_id, **kwargs: None)
 
@@ -655,7 +665,6 @@ def test_get_description_passes_prompt_suffix(monkeypatch) -> None:
         story="story prompt",
         prompt_suffix="custom suffix",
         log=lambda _msg: None,
-        err=lambda _msg: None,
     )
 
     assert describe_calls == [
@@ -670,9 +679,7 @@ def test_get_description_passes_prompt_suffix(monkeypatch) -> None:
     ]
 
 
-def test_get_description_exits_on_failure(monkeypatch) -> None:
-    errors = []
-
+def test_get_description_raises_on_failure(monkeypatch) -> None:
     monkeypatch.setattr(describe, "avg_duration_ms", lambda _conn, _column: None)
     monkeypatch.setattr(
         describe,
@@ -680,7 +687,7 @@ def test_get_description_exits_on_failure(monkeypatch) -> None:
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
-    with pytest.raises(SystemExit) as exc_info:
+    with pytest.raises(DescriptionError, match="Description generation failed: boom"):
         describe._get_description(
             object(),
             9,
@@ -688,11 +695,7 @@ def test_get_description_exits_on_failure(monkeypatch) -> None:
             desc_temp=1.2,
             api_key="api-key",
             log=lambda _msg: None,
-            err=errors.append,
         )
-
-    assert exc_info.value.code == 1
-    assert errors == ["Description generation failed: boom"]
 
 
 def test_get_description_appends_people_names_to_prompt_suffix(monkeypatch) -> None:
@@ -702,7 +705,8 @@ def test_get_description_appends_people_names_to_prompt_suffix(monkeypatch) -> N
     monkeypatch.setattr(
         describe,
         "describe_image",
-        lambda *_args, **kwargs: describe_calls.append(kwargs) or "story text",
+        lambda *_args, **kwargs: describe_calls.append(kwargs)
+        or DescriptionResult("story text", None, None),
     )
     monkeypatch.setattr(describe, "update_run", lambda _conn, run_id, **kwargs: None)
 
@@ -717,7 +721,6 @@ def test_get_description_appends_people_names_to_prompt_suffix(monkeypatch) -> N
         prompt_suffix="existing suffix",
         people_names=["Alice", "Bob"],
         log=lambda _msg: None,
-        err=lambda _msg: None,
     )
 
     assert describe_calls[0]["prompt_suffix"] == (
@@ -732,7 +735,8 @@ def test_get_description_sets_people_names_as_suffix_when_none(monkeypatch) -> N
     monkeypatch.setattr(
         describe,
         "describe_image",
-        lambda *_args, **kwargs: describe_calls.append(kwargs) or "story text",
+        lambda *_args, **kwargs: describe_calls.append(kwargs)
+        or DescriptionResult("story text", None, None),
     )
     monkeypatch.setattr(describe, "update_run", lambda _conn, run_id, **kwargs: None)
 
@@ -747,7 +751,6 @@ def test_get_description_sets_people_names_as_suffix_when_none(monkeypatch) -> N
         prompt_suffix=None,
         people_names=["Charlie"],
         log=lambda _msg: None,
-        err=lambda _msg: None,
     )
 
     assert describe_calls[0]["prompt_suffix"] == "Characters in the photo: Charlie"
@@ -760,7 +763,8 @@ def test_get_description_ignores_empty_people_names(monkeypatch) -> None:
     monkeypatch.setattr(
         describe,
         "describe_image",
-        lambda *_args, **kwargs: describe_calls.append(kwargs) or "story text",
+        lambda *_args, **kwargs: describe_calls.append(kwargs)
+        or DescriptionResult("story text", None, None),
     )
     monkeypatch.setattr(describe, "update_run", lambda _conn, run_id, **kwargs: None)
 
@@ -775,7 +779,6 @@ def test_get_description_ignores_empty_people_names(monkeypatch) -> None:
         prompt_suffix="keep this",
         people_names=[],
         log=lambda _msg: None,
-        err=lambda _msg: None,
     )
 
     assert describe_calls[0]["prompt_suffix"] == "keep this"
@@ -859,7 +862,6 @@ def test_run_generation_debug_prints_prompt(monkeypatch, tmp_path, capsys) -> No
         model="gemini-custom",
         debug=True,
         log=lambda _msg: None,
-        err=lambda _msg: None,
     )
 
     captured = capsys.readouterr()

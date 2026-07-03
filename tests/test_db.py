@@ -1,6 +1,8 @@
 import pathlib
 import sqlite3
 
+import pytest
+
 from imagemine._db import (
     _has_column,
     add_character_mapping,
@@ -9,9 +11,14 @@ from imagemine._db import (
     get_all_character_mappings,
     get_config,
     get_recent_runs,
+    get_run_source,
+    get_used_album_photo_ids,
+    get_used_input_paths,
     init_db,
     insert_run,
     lookup_description,
+    mark_run_error,
+    mark_run_success,
     remove_character_mapping,
     set_config,
     update_run,
@@ -313,3 +320,91 @@ def test_random_style_empty_styles_table_returns_nones() -> None:
     c.close()
     assert name is None
     assert desc is None
+
+
+# ---------------------------------------------------------------------------
+# reliability: WAL, status tracking, column whitelist
+# ---------------------------------------------------------------------------
+
+
+def test_init_db_enables_wal_and_busy_timeout(tmp_path: pathlib.Path) -> None:
+    c = init_db(tmp_path / "test.db")
+    try:
+        assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert c.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+    finally:
+        c.close()
+
+
+def test_init_db_migrates_legacy_schema(tmp_path: pathlib.Path) -> None:
+    db_path = tmp_path / "legacy.db"
+    legacy = sqlite3.connect(db_path)
+    legacy.execute(
+        "CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " input_file_path TEXT, resized_file_path TEXT,"
+        " generated_description TEXT, description_model_name TEXT,"
+        " desc_temp REAL, output_image_path TEXT, image_model_name TEXT,"
+        " img_temp REAL, desc_gen_ms INTEGER, img_gen_ms INTEGER,"
+        " started_at TEXT, input_album_photo_id TEXT, style TEXT)",
+    )
+    legacy.commit()
+    legacy.close()
+
+    c = init_db(db_path)
+    try:
+        for column in ("status", "error", "desc_input_tokens", "desc_output_tokens"):
+            assert _has_column(c, "runs", column), column
+    finally:
+        c.close()
+
+
+def test_insert_run_marks_status_running(conn) -> None:
+    run_id = insert_run(conn, "/photo.jpg")
+    status = conn.execute(
+        "SELECT status FROM runs WHERE id = ?",
+        (run_id,),
+    ).fetchone()[0]
+    assert status == "running"
+
+
+def test_mark_run_success_and_error(conn) -> None:
+    ok_run = insert_run(conn, "/a.jpg")
+    bad_run = insert_run(conn, "/b.jpg")
+
+    mark_run_success(conn, ok_run)
+    mark_run_error(conn, bad_run, "boom")
+
+    rows = conn.execute(
+        "SELECT id, status, error FROM runs ORDER BY id",
+    ).fetchall()
+    assert rows == [(ok_run, "success", None), (bad_run, "error", "boom")]
+
+
+def test_update_run_rejects_unknown_columns(conn) -> None:
+    run_id = insert_run(conn, "/photo.jpg")
+    with pytest.raises(ValueError, match="Unknown runs column"):
+        update_run(conn, run_id, nefarious_column="1; DROP TABLE runs")
+
+
+def test_get_run_source_returns_path_and_description(conn) -> None:
+    run_id = insert_run(conn, "/photo.jpg")
+    update_run(conn, run_id, generated_description="story")
+
+    assert get_run_source(conn, run_id) == ("/photo.jpg", "story")
+    assert get_run_source(conn, 999) is None
+
+
+def test_get_used_album_photo_ids(conn) -> None:
+    first = insert_run(conn, "/a.jpg")
+    insert_run(conn, "/b.jpg")
+    update_run(conn, first, input_album_photo_id="id-1")
+
+    assert get_used_album_photo_ids(conn) == frozenset({"id-1"})
+
+
+def test_get_used_input_paths(conn) -> None:
+    insert_run(conn, "/a.jpg")
+    insert_run(conn, "/a.jpg")
+    insert_run(conn, "/b.jpg")
+
+    assert get_used_input_paths(conn) == frozenset({"/a.jpg", "/b.jpg"})

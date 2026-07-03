@@ -7,6 +7,7 @@ import os
 import sys
 from typing import TYPE_CHECKING, overload
 
+import shtab
 from rich.console import Console
 from rich.prompt import Prompt
 from rich.rule import Rule
@@ -123,6 +124,7 @@ _CONFIG_FIELDS: list[tuple[str, str, bool]] = [
     ("ANTHROPIC_API_KEY", "Anthropic API key", True),
     ("GEMINI_API_KEY", "Gemini API key", True),
     ("INPUT_ALBUM", "Input Photos album", False),
+    ("INPUT_DIR", "Input image directory", False),
     ("DESTINATION_ALBUM", "Destination Photos album", False),
     ("DEFAULT_DESC_TEMP", "Default description temperature", False),
     ("DEFAULT_IMG_TEMP", "Default image temperature", False),
@@ -175,6 +177,10 @@ def _parse_args() -> argparse.Namespace:
 examples:
   imagemine photo.jpg                          Basic usage
   imagemine --input-album "Camera Roll"        Random photo from album
+  imagemine --input-dir ~/Pictures             Random photo from a directory
+  imagemine photo.jpg --dry-run                Show the prompt, skip generation
+  imagemine --from-run 42 --style "Vaporwave"  Reuse a previous description
+  imagemine photo.jpg --variations 3           3 images from one description
   imagemine photo.jpg --style "Watercolor"     Use a specific style
   imagemine photo.jpg --choose-style           Pick style(s) interactively
   imagemine photo.jpg --fresh                  Use a least-used style
@@ -197,6 +203,15 @@ examples:
         "--input-album",
         default=None,
         help="macOS Photos album to pick a random input image from (overrides DB)",
+    )
+    parser.add_argument(
+        "--input-dir",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Directory to pick a random input image from (overrides DB);"
+            " never-used images are preferred"
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -338,8 +353,68 @@ examples:
         ),
     )
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Stop after the describe and style steps and show the final prompt"
+            " without generating an image"
+        ),
+    )
+    parser.add_argument(
+        "--reuse-description",
+        action="store_true",
+        help=(
+            "Reuse the most recent cached description for this input image and"
+            " Claude model instead of calling Claude again"
+        ),
+    )
+    parser.add_argument(
+        "--from-run",
+        type=int,
+        default=None,
+        metavar="ID",
+        help=(
+            "Reuse the description (and input image, unless one is given) from"
+            " a previous run shown in --history"
+        ),
+    )
+    parser.add_argument(
+        "--count",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Run the full pipeline N times (default: 1)",
+    )
+    parser.add_argument(
+        "--variations",
+        type=int,
+        default=1,
+        metavar="N",
+        help=(
+            "Generate N images from a single description"
+            " (one Claude call, N Gemini calls; default: 1)"
+        ),
+    )
+    parser.add_argument(
+        "--export-styles",
+        default=None,
+        metavar="PATH",
+        help="Write all styles to PATH as JSON and exit",
+    )
+    parser.add_argument(
+        "--import-styles",
+        default=None,
+        metavar="PATH",
+        help="Load styles from a JSON file created by --export-styles and exit",
+    )
+    parser.add_argument(
         "--debug",
         action="store_true",
         help=argparse.SUPPRESS,
+    )
+    shtab.add_argument_to(
+        parser,
+        ["--print-completion"],
+        help="Print a shell completion script and exit",
     )
     return parser.parse_args()

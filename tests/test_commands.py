@@ -12,6 +12,8 @@ def _base_args(**overrides) -> SimpleNamespace:
         "list_styles": False,
         "add_style": False,
         "remove_style": False,
+        "export_styles": None,
+        "import_styles": None,
         "choose_style": False,
         "list_character_mappings": False,
         "add_character_mapping": False,
@@ -110,3 +112,37 @@ def test_dispatch_remove_character_mapping(monkeypatch) -> None:
     )
     assert handled is True
     assert calls == ["remove"]
+
+
+def test_dispatch_export_styles(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        commands,
+        "_run_export_styles",
+        lambda conn, path: calls.append(path),
+    )
+    handled = commands.dispatch_subcommand(
+        _base_args(export_styles="styles.json"),
+        conn="db",
+        console=object(),
+        err=lambda _msg: None,
+    )
+    assert handled is True
+    assert calls == ["styles.json"]
+
+
+def test_dispatch_import_styles(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(
+        commands,
+        "_run_import_styles",
+        lambda conn, path: calls.append(path),
+    )
+    handled = commands.dispatch_subcommand(
+        _base_args(import_styles="styles.json"),
+        conn="db",
+        console=object(),
+        err=lambda _msg: None,
+    )
+    assert handled is True
+    assert calls == ["styles.json"]

@@ -1,3 +1,6 @@
+
+from __future__ import annotations
+
 import sqlite3
 from typing import TYPE_CHECKING
 
@@ -6,14 +9,54 @@ from ._styles import STYLES
 if TYPE_CHECKING:
     import pathlib
 
+RUN_COLUMNS: frozenset[str] = frozenset(
+    {
+        "input_file_path",
+        "resized_file_path",
+        "generated_description",
+        "description_model_name",
+        "desc_temp",
+        "output_image_path",
+        "image_model_name",
+        "img_temp",
+        "desc_gen_ms",
+        "img_gen_ms",
+        "started_at",
+        "input_album_photo_id",
+        "style",
+        "status",
+        "error",
+        "desc_input_tokens",
+        "desc_output_tokens",
+    },
+)
+
+_RUN_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("status", "TEXT"),
+    ("error", "TEXT"),
+    ("desc_input_tokens", "INTEGER"),
+    ("desc_output_tokens", "INTEGER"),
+)
+
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return any(row[1] == column for row in rows)
 
 
+def _migrate_runs_table(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the initial schema to existing databases."""
+    for column, column_type in _RUN_MIGRATION_COLUMNS:
+        if not _has_column(conn, "runs", column):
+            conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {column_type}")
+
+
 def init_db(db_path: pathlib.Path | str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
+    # WAL survives overlapping launchd + manual runs; busy_timeout waits for
+    # a concurrent writer instead of raising "database is locked".
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -29,9 +72,14 @@ def init_db(db_path: pathlib.Path | str) -> sqlite3.Connection:
             img_gen_ms INTEGER,
             started_at TEXT,
             input_album_photo_id TEXT,
-            style TEXT
+            style TEXT,
+            status TEXT,
+            error TEXT,
+            desc_input_tokens INTEGER,
+            desc_output_tokens INTEGER
         )
     """)
+    _migrate_runs_table(conn)
     styles_existed = (
         conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='styles'",
@@ -85,7 +133,8 @@ def set_config(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 def insert_run(conn: sqlite3.Connection, input_file_path: str) -> int:
     cur = conn.execute(
-        "INSERT INTO runs (input_file_path, started_at) VALUES (?, datetime('now'))",
+        "INSERT INTO runs (input_file_path, started_at, status)"
+        " VALUES (?, datetime('now'), 'running')",
         (input_file_path,),
     )
     conn.commit()
@@ -96,9 +145,22 @@ def insert_run(conn: sqlite3.Connection, input_file_path: str) -> int:
 
 
 def update_run(conn: sqlite3.Connection, run_id: int, **kwargs: str | float) -> None:
+    if unknown := set(kwargs) - RUN_COLUMNS:
+        msg = f"Unknown runs column(s): {', '.join(sorted(unknown))}"
+        raise ValueError(msg)
     cols = ", ".join(f"{k} = ?" for k in kwargs)
     conn.execute(f"UPDATE runs SET {cols} WHERE id = ?", (*kwargs.values(), run_id))
     conn.commit()
+
+
+def mark_run_success(conn: sqlite3.Connection, run_id: int) -> None:
+    """Record that a run finished successfully."""
+    update_run(conn, run_id, status="success")
+
+
+def mark_run_error(conn: sqlite3.Connection, run_id: int, error: str) -> None:
+    """Record that a run failed and why."""
+    update_run(conn, run_id, status="error", error=error)
 
 
 def avg_duration_ms(conn: sqlite3.Connection, column: str) -> float | None:
@@ -123,6 +185,35 @@ def lookup_description(
         (input_file_path, model),
     ).fetchone()
     return row[0] if row else None
+
+
+def get_run_source(
+    conn: sqlite3.Connection,
+    run_id: int,
+) -> tuple[str | None, str | None] | None:
+    """Return (input_file_path, generated_description) for a run, or None."""
+    row = conn.execute(
+        "SELECT input_file_path, generated_description FROM runs WHERE id = ?",
+        (run_id,),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def get_used_album_photo_ids(conn: sqlite3.Connection) -> frozenset[str]:
+    """Return the Photos item IDs already used as inputs on previous runs."""
+    rows = conn.execute(
+        "SELECT DISTINCT input_album_photo_id FROM runs"
+        " WHERE input_album_photo_id IS NOT NULL",
+    ).fetchall()
+    return frozenset(row[0] for row in rows)
+
+
+def get_used_input_paths(conn: sqlite3.Connection) -> frozenset[str]:
+    """Return the input file paths already used on previous runs."""
+    rows = conn.execute(
+        "SELECT DISTINCT input_file_path FROM runs WHERE input_file_path IS NOT NULL",
+    ).fetchall()
+    return frozenset(row[0] for row in rows)
 
 
 def get_all_character_mappings(
@@ -173,7 +264,9 @@ def get_recent_runs(
     """Return the most recent runs for display, newest first."""
     return conn.execute(
         "SELECT started_at, input_file_path, style,"
-        " desc_gen_ms, img_gen_ms, output_image_path"
+        " desc_gen_ms, img_gen_ms, output_image_path,"
+        " status, error, description_model_name,"
+        " desc_input_tokens, desc_output_tokens"
         " FROM runs ORDER BY id DESC LIMIT ?",
         (limit,),
     ).fetchall()

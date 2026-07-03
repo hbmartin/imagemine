@@ -359,3 +359,83 @@ def test_people_for_photo_strips_uuid_slash(monkeypatch, tmp_path):
 
     assert _people_for_photo("uuid-only/L0/001") == ["Charlie"]
     assert _people_for_photo("uuid-only") == ["Charlie"]
+
+
+def test_random_photo_from_album_skips_already_used_ids(monkeypatch, tmp_path):
+    call_count = 0
+
+    def fake_mkdtemp(*_args, **_kwargs):
+        nonlocal call_count
+        call_count += 1
+        path = tmp_path / f"imagemine_input_{call_count}"
+        path.mkdir()
+        return str(path)
+
+    def fake_run(*_args, **_kwargs):
+        return subprocess.CompletedProcess(
+            args=["osascript"],
+            returncode=0,
+            stdout=f"photo-id-{call_count}",
+            stderr="",
+        )
+
+    def one_jpg(self):
+        p = self / "photo.jpg"
+        p.touch()
+        return iter([p])
+
+    monkeypatch.setattr("imagemine._album.tempfile.mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr("imagemine._album.subprocess.run", fake_run)
+    monkeypatch.setattr("imagemine._album._people_for_photo", lambda _uuid: [])
+    monkeypatch.setattr(pathlib.Path, "iterdir", one_jpg)
+
+    _path, photo_id, export_dir, _people = _random_photo_from_album(
+        "Album",
+        exclude_ids=frozenset({"photo-id-1", "photo-id-2"}),
+    )
+
+    assert photo_id == "photo-id-3"
+    assert export_dir.exists()
+    assert not (tmp_path / "imagemine_input_2").exists()
+
+
+def test_random_photo_from_album_falls_back_when_all_used(monkeypatch, tmp_path):
+    call_count = 0
+    max_attempts = 3
+
+    def fake_mkdtemp(*_args, **_kwargs):
+        nonlocal call_count
+        call_count += 1
+        path = tmp_path / f"imagemine_input_{call_count}"
+        path.mkdir()
+        return str(path)
+
+    def fake_run(*_args, **_kwargs):
+        return subprocess.CompletedProcess(
+            args=["osascript"],
+            returncode=0,
+            stdout="used-id",
+            stderr="",
+        )
+
+    def one_jpg(self):
+        p = self / "photo.jpg"
+        p.touch()
+        return iter([p])
+
+    monkeypatch.setattr("imagemine._album.tempfile.mkdtemp", fake_mkdtemp)
+    monkeypatch.setattr("imagemine._album.subprocess.run", fake_run)
+    monkeypatch.setattr("imagemine._album._people_for_photo", lambda _uuid: [])
+    monkeypatch.setattr(pathlib.Path, "iterdir", one_jpg)
+
+    _path, photo_id, export_dir, _people = _random_photo_from_album(
+        "Album",
+        exclude_ids=frozenset({"used-id"}),
+        max_attempts=max_attempts,
+    )
+
+    assert photo_id == "used-id"
+    assert export_dir == tmp_path / "imagemine_input_1"
+    assert export_dir.exists()
+    assert not (tmp_path / "imagemine_input_2").exists()
+    assert not (tmp_path / "imagemine_input_3").exists()
