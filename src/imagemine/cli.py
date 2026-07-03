@@ -82,6 +82,9 @@ def _resolve_input_sources(
         input_dir = None
     elif args.input_dir is not None:
         input_album = None
+    elif args.image_path is not None or args.from_run is not None:
+        input_album = None
+        input_dir = None
     elif input_album is not None and input_dir is not None:
         err("INPUT_ALBUM and INPUT_DIR are both configured; set only one.")
         sys.exit(1)

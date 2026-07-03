@@ -34,3 +34,10 @@ def test_min_sec_elapsed_column_does_not_show_hours() -> None:
     task = SimpleNamespace(finished=False, elapsed=3661)
 
     assert str(column.render(task)) == "61:01"
+
+
+def test_min_sec_elapsed_column_handles_missing_elapsed() -> None:
+    column = _MinSecElapsedColumn()
+    task = SimpleNamespace(finished=False, elapsed=None)
+
+    assert str(column.render(task)) == "-:--"

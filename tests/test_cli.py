@@ -336,6 +336,83 @@ def test_main_input_dir_flag_overrides_configured_album(monkeypatch, tmp_path) -
     assert config.input_dir == str(tmp_path)
 
 
+def test_main_image_path_overrides_configured_input_album(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    cli = _import_cli(monkeypatch)
+    pipeline_module = importlib.import_module("imagemine._pipeline")
+    args = _base_args(tmp_path)
+    pipeline_calls = []
+
+    monkeypatch.setattr(cli, "_parse_args", lambda: args)
+    monkeypatch.setattr(cli, "init_db", lambda _db_path: object())
+    monkeypatch.setattr(cli, "dispatch_subcommand", lambda *_args: False)
+    monkeypatch.setattr(
+        cli,
+        "_resolve_required_option",
+        lambda *_a, default, **_kw: default,
+    )
+
+    def fake_resolve_option(_conn, cli_value, config_key, **_kwargs):
+        if config_key == "INPUT_ALBUM":
+            return cli_value if cli_value is not None else "ConfiguredAlbum"
+        return cli_value
+
+    monkeypatch.setattr(cli, "_resolve_option", fake_resolve_option)
+    monkeypatch.setattr(cli, "_resolve_api_key", lambda *_a: "key")
+    monkeypatch.setattr(
+        cli,
+        "run_pipeline",
+        lambda *run_args, **run_kwargs: pipeline_calls.append((run_args, run_kwargs))
+        or pipeline_module.PipelineResult(output_paths=("/out.png",), run_id=1),
+    )
+
+    cli.main()
+
+    config = pipeline_calls[0][0][2]
+    assert config.image_path == args.image_path
+    assert config.input_album is None
+    assert config.input_dir is None
+    assert pipeline_calls[0][1]["photos"] is None
+
+
+def test_build_config_from_run_ignores_configured_input_sources(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    cli = _import_cli(monkeypatch)
+    args = _base_args(tmp_path, image_path=None, from_run=7)
+
+    monkeypatch.setattr(
+        cli,
+        "_resolve_required_option",
+        lambda *_a, default, **_kw: default,
+    )
+
+    def fake_resolve_option(_conn, cli_value, config_key, **_kwargs):
+        if config_key == "INPUT_ALBUM":
+            return "ConfiguredAlbum"
+        if config_key == "INPUT_DIR":
+            return str(tmp_path)
+        return cli_value
+
+    monkeypatch.setattr(cli, "_resolve_option", fake_resolve_option)
+    monkeypatch.setattr(cli, "_resolve_api_key", lambda *_a: "key")
+
+    config = cli._build_config(
+        object(),
+        args,
+        tmp_path / "out",
+        0.0,
+        pytest.fail,
+    )
+
+    assert config.from_run == 7
+    assert config.input_album is None
+    assert config.input_dir is None
+
+
 def test_main_rejects_configured_album_and_dir(monkeypatch, tmp_path) -> None:
     cli = _import_cli(monkeypatch)
     args = _base_args(tmp_path, image_path=None)

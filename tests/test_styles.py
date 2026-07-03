@@ -66,6 +66,41 @@ def test_import_styles_preserves_used_count(conn, tmp_path) -> None:
     assert used["Watercolor"] == 1
 
 
+def test_import_styles_preserves_created_at(conn, tmp_path) -> None:
+    path = tmp_path / "styles.json"
+    conn.execute(
+        "UPDATE styles SET description = ?, used_count = ?, created_at = ?"
+        " WHERE name = ?",
+        ("old", 3, "2000-01-01 00:00:00", "Watercolor"),
+    )
+    conn.commit()
+    path.write_text('[{"name": "Watercolor", "description": "updated"}]')
+
+    styles.import_styles(conn, path)
+
+    row = conn.execute(
+        "SELECT description, used_count, created_at FROM styles WHERE name = ?",
+        ("Watercolor",),
+    ).fetchone()
+    assert row == ("updated", 3, "2000-01-01 00:00:00")
+
+
+def test_add_style_preserves_existing_metadata(conn) -> None:
+    conn.execute(
+        "UPDATE styles SET used_count = ?, created_at = ? WHERE name = ?",
+        (2, "2000-01-01 00:00:00", "Watercolor"),
+    )
+    conn.commit()
+
+    styles.add_style(conn, "Watercolor", "updated")
+
+    row = conn.execute(
+        "SELECT description, used_count, created_at FROM styles WHERE name = ?",
+        ("Watercolor",),
+    ).fetchone()
+    assert row == ("updated", 2, "2000-01-01 00:00:00")
+
+
 def test_import_styles_rejects_non_list(conn, tmp_path) -> None:
     path = tmp_path / "styles.json"
     path.write_text('{"name": "X", "description": "Y"}')
