@@ -115,7 +115,7 @@ imagemine --config
 | `--launchd [MINUTES]` | —          | Write a launchd plist to `~/Library/LaunchAgents/imagemine.plist` that runs imagemine on the given interval; omit `MINUTES` to be prompted. Prints the `launchctl` command to activate it. |
 | `--print-completion {bash,zsh,tcsh}` | — | Print a shell completion script and exit |
 
-`--input-album` and `--input-dir` are mutually exclusive. When picking from an album or a directory, photos that were never used on a previous run are preferred, so scheduled runs keep transforming fresh material.
+`--input-album` and `--input-dir` are mutually exclusive. When `image_path` or `--from-run` is provided, that explicit source takes precedence over configured `INPUT_ALBUM` and `INPUT_DIR` defaults. When picking from an album or a directory, photos that were never used on a previous run are preferred, so scheduled runs keep transforming fresh material.
 
 ### Examples
 

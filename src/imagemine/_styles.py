@@ -212,11 +212,11 @@ def get_all_styles(conn: sqlite3.Connection) -> list[tuple[str, str, int, str]]:
 
 
 def add_style(conn: sqlite3.Connection, name: str, description: str) -> None:
-    """Insert or replace a style, preserving its existing used_count."""
+    """Insert or update a style, preserving existing usage metadata."""
     conn.execute(
-        "INSERT OR REPLACE INTO styles (name, description, used_count)"
-        " VALUES (?, ?, COALESCE((SELECT used_count FROM styles WHERE name = ?), 0))",
-        (name, description, name),
+        "INSERT INTO styles (name, description, used_count) VALUES (?, ?, 0)"
+        " ON CONFLICT(name) DO UPDATE SET description = excluded.description",
+        (name, description),
     )
     conn.commit()
 
@@ -261,9 +261,9 @@ def import_styles(conn: sqlite3.Connection, path: pathlib.Path) -> int:
     entries = json.loads(path.read_text())
     validated = _validate_style_entries(entries)
     conn.executemany(
-        "INSERT OR REPLACE INTO styles (name, description, used_count)"
-        " VALUES (?, ?, COALESCE((SELECT used_count FROM styles WHERE name = ?), 0))",
-        ((name, description, name) for name, description in validated),
+        "INSERT INTO styles (name, description, used_count) VALUES (?, ?, 0)"
+        " ON CONFLICT(name) DO UPDATE SET description = excluded.description",
+        validated,
     )
     conn.commit()
     return len(validated)

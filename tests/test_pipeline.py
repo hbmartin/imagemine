@@ -590,6 +590,35 @@ def test_run_pipeline_extracts_image_prompt_case_insensitively(
     assert generated_prompts == ["mixed-case prompt"]
 
 
+def test_run_pipeline_extracts_only_explicit_image_marker_line(
+    conn,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    input_path, _, _ = _prepare_run(
+        monkeypatch,
+        tmp_path,
+        description=(
+            "story text mentions image: as ordinary prose\n"
+            "and the word pilgrimage: as a normal word\n\n"
+            "IMAGE: final prompt"
+        ),
+    )
+    generated_prompts = []
+
+    def fake_generation(_conn, _run_id, description, *_args, **_kwargs):
+        generated_prompts.append(description)
+        return str(tmp_path / "out" / "generated.png")
+
+    monkeypatch.setattr(pipeline, "random_style", lambda _conn: (None, None))
+    monkeypatch.setattr(pipeline, "_run_generation", fake_generation)
+    config = _config(tmp_path, image_path=str(input_path))
+
+    run_pipeline(conn, Console(quiet=True), config, progress=_FakeProgress())
+
+    assert generated_prompts == ["final prompt"]
+
+
 def test_run_pipeline_cleans_up_export_dir_on_insert_failure(
     conn,
     monkeypatch,

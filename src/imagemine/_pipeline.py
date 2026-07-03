@@ -35,7 +35,7 @@ from ._image import resize_image
 from ._styles import increment_style_count, least_used_style, random_style
 from .errors import InputError, ResizeError
 
-_IMAGE_MARKER_RE = re.compile(r"IMAGE:", flags=re.IGNORECASE)
+_IMAGE_MARKER_RE = re.compile(r"^\s*IMAGE:\s*", flags=re.IGNORECASE | re.MULTILINE)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
