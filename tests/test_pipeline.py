@@ -80,7 +80,7 @@ def test_resolve_input_uses_image_path(conn, tmp_path) -> None:
 
     resolved = _resolve_input(conn, config, photos=None, log=lambda _msg: None)
 
-    assert resolved == ResolvedInput(str(img.resolve()), None, None, [], None)
+    assert resolved == ResolvedInput(str(img.resolve()), None, None, [], None, None)
 
 
 def test_resolve_input_image_path_takes_priority_over_album(conn, tmp_path) -> None:
@@ -89,7 +89,7 @@ def test_resolve_input_image_path_takes_priority_over_album(conn, tmp_path) -> N
     album_calls = []
 
     class TrackingPhotos:
-        def random_photo_from_album(self, album_name, exclude_ids=frozenset()):
+        def random_photo_from_album(self, album_name, exclude_ids=None):
             album_calls.append(album_name)
             return "/from/album.jpg", "photo-id-123", tmp_path / "export", []
 
@@ -125,7 +125,7 @@ def test_resolve_input_album_returns_cleanup_dir_and_people(conn, tmp_path) -> N
     export_dir.mkdir()
 
     class FakePhotos:
-        def random_photo_from_album(self, _album_name, exclude_ids=frozenset()):
+        def random_photo_from_album(self, _album_name, exclude_ids=None):
             return "/from/album.jpg", "photo-id-123", export_dir, ["Alice"]
 
         def add_to_photos_album(self, *_args):
@@ -151,7 +151,7 @@ def test_resolve_input_album_passes_used_photo_ids(conn, tmp_path) -> None:
     captured = []
 
     class FakePhotos:
-        def random_photo_from_album(self, _album_name, exclude_ids=frozenset()):
+        def random_photo_from_album(self, _album_name, exclude_ids=None):
             captured.append(exclude_ids)
             return "/from/album.jpg", "fresh-id", tmp_path / "export", []
 
@@ -166,7 +166,7 @@ def test_resolve_input_album_passes_used_photo_ids(conn, tmp_path) -> None:
 
 def test_resolve_input_album_failure_raises_input_error(conn, tmp_path) -> None:
     class FailingPhotos:
-        def random_photo_from_album(self, _album_name, exclude_ids=frozenset()):
+        def random_photo_from_album(self, _album_name, exclude_ids=None):
             raise RuntimeError("album failed")
 
         def add_to_photos_album(self, *_args):
@@ -496,6 +496,7 @@ def test_run_pipeline_reuses_cached_description(conn, monkeypatch, tmp_path) -> 
         generated_prompts.append(description)
         return str(tmp_path / "out" / "generated.png")
 
+    monkeypatch.setattr(pipeline, "random_style", lambda _conn: (None, None))
     monkeypatch.setattr(pipeline, "_run_generation", fake_generation)
     config = _config(
         tmp_path,
@@ -513,7 +514,12 @@ def test_run_pipeline_reuses_cached_description(conn, monkeypatch, tmp_path) -> 
 def test_run_pipeline_from_run_skips_describe(conn, monkeypatch, tmp_path) -> None:
     input_path, _, output_path = _prepare_run(monkeypatch, tmp_path)
     previous = insert_run(conn, str(input_path.resolve()))
-    update_run(conn, previous, generated_description="old story\n\nIMAGE: old prompt")
+    update_run(
+        conn,
+        previous,
+        generated_description="old story\n\nIMAGE: old prompt",
+        description_model_name="claude-source-model",
+    )
     monkeypatch.setattr(
         pipeline,
         "_get_description",
@@ -527,10 +533,61 @@ def test_run_pipeline_from_run_skips_describe(conn, monkeypatch, tmp_path) -> No
 
     assert result.output_paths == (str(output_path),)
     stored = conn.execute(
-        "SELECT generated_description FROM runs WHERE id = ?",
+        "SELECT generated_description, description_model_name FROM runs WHERE id = ?",
+        (result.run_id,),
+    ).fetchone()
+    assert stored == ("old story\n\nIMAGE: old prompt", "claude-source-model")
+
+
+def test_run_pipeline_from_run_leaves_unknown_source_model_unset(
+    conn,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    input_path, _, _ = _prepare_run(monkeypatch, tmp_path)
+    previous = insert_run(conn, str(input_path.resolve()))
+    update_run(conn, previous, generated_description="old story\n\nIMAGE: old prompt")
+    monkeypatch.setattr(
+        pipeline,
+        "_get_description",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Claude should not be called"),
+        ),
+    )
+    config = _config(tmp_path, from_run=previous)
+
+    result = run_pipeline(conn, Console(quiet=True), config, progress=_FakeProgress())
+
+    stored_model = conn.execute(
+        "SELECT description_model_name FROM runs WHERE id = ?",
         (result.run_id,),
     ).fetchone()[0]
-    assert stored == "old story\n\nIMAGE: old prompt"
+    assert stored_model is None
+
+
+def test_run_pipeline_extracts_image_prompt_case_insensitively(
+    conn,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    input_path, _, _ = _prepare_run(
+        monkeypatch,
+        tmp_path,
+        description="story text\n\nImage: mixed-case prompt",
+    )
+    generated_prompts = []
+
+    def fake_generation(_conn, _run_id, description, *_args, **_kwargs):
+        generated_prompts.append(description)
+        return str(tmp_path / "out" / "generated.png")
+
+    monkeypatch.setattr(pipeline, "random_style", lambda _conn: (None, None))
+    monkeypatch.setattr(pipeline, "_run_generation", fake_generation)
+    config = _config(tmp_path, image_path=str(input_path))
+
+    run_pipeline(conn, Console(quiet=True), config, progress=_FakeProgress())
+
+    assert generated_prompts == ["mixed-case prompt"]
 
 
 def test_run_pipeline_cleans_up_export_dir_on_insert_failure(
@@ -552,6 +609,7 @@ def test_run_pipeline_cleans_up_export_dir_on_insert_failure(
             export_dir,
             [],
             None,
+            None,
         ),
     )
     monkeypatch.setattr(
@@ -567,6 +625,41 @@ def test_run_pipeline_cleans_up_export_dir_on_insert_failure(
     assert not export_dir.exists()
 
 
+def test_run_pipeline_cleans_up_export_dir_on_character_mapping_failure(
+    conn,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    export_dir = tmp_path / "album-export"
+    export_dir.mkdir()
+    exported_file = export_dir / "input.jpg"
+    exported_file.write_bytes(b"input")
+
+    monkeypatch.setattr(
+        pipeline,
+        "_resolve_input",
+        lambda *_args, **_kwargs: ResolvedInput(
+            str(exported_file),
+            "photo-id-123",
+            export_dir,
+            ["Alice"],
+            None,
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "apply_character_mappings",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("mapping failed")),
+    )
+    config = _config(tmp_path, input_album="Album")
+
+    with pytest.raises(ValueError, match="mapping failed"):
+        run_pipeline(conn, Console(quiet=True), config, progress=_FakeProgress())
+
+    assert not export_dir.exists()
+
+
 def test_run_pipeline_album_import_failure_is_non_fatal(
     conn,
     monkeypatch,
@@ -575,7 +668,7 @@ def test_run_pipeline_album_import_failure_is_non_fatal(
     input_path, _, output_path = _prepare_run(monkeypatch, tmp_path)
 
     class FailingPhotos:
-        def random_photo_from_album(self, _name, exclude_ids=frozenset()):
+        def random_photo_from_album(self, _name, exclude_ids=None):
             return None
 
         def add_to_photos_album(self, *_args):

@@ -336,6 +336,43 @@ def test_main_input_dir_flag_overrides_configured_album(monkeypatch, tmp_path) -
     assert config.input_dir == str(tmp_path)
 
 
+def test_main_rejects_configured_album_and_dir(monkeypatch, tmp_path) -> None:
+    cli = _import_cli(monkeypatch)
+    args = _base_args(tmp_path, image_path=None)
+    errors = []
+
+    monkeypatch.setattr(cli, "_parse_args", lambda: args)
+    monkeypatch.setattr(cli, "init_db", lambda _db_path: object())
+    monkeypatch.setattr(cli, "dispatch_subcommand", lambda *_args: False)
+    monkeypatch.setattr(
+        cli,
+        "_resolve_required_option",
+        lambda *_a, default, **_kw: default,
+    )
+
+    def fake_resolve_option(_conn, cli_value, config_key, **_kwargs):
+        if config_key == "INPUT_ALBUM":
+            return "ConfiguredAlbum"
+        if config_key == "INPUT_DIR":
+            return str(tmp_path)
+        return cli_value
+
+    monkeypatch.setattr(cli, "_resolve_option", fake_resolve_option)
+    monkeypatch.setattr(cli, "_resolve_api_key", lambda *_a: "key")
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli._build_config(
+            object(),
+            args,
+            tmp_path / "out",
+            0.0,
+            errors.append,
+        )
+
+    assert exc_info.value.code == 1
+    assert errors == ["INPUT_ALBUM and INPUT_DIR are both configured; set only one."]
+
+
 def test_main_passes_new_flags_into_config(monkeypatch, tmp_path) -> None:
     cli = _import_cli(monkeypatch)
     pipeline_module = importlib.import_module("imagemine._pipeline")

@@ -26,7 +26,7 @@ def test_macos_backend_add_delegates(monkeypatch) -> None:
 def test_macos_backend_random_photo_delegates(monkeypatch, tmp_path) -> None:
     captured = []
 
-    def fake_random(album_name, exclude_ids=frozenset()):
+    def fake_random(album_name, exclude_ids=None):
         captured.append((album_name, exclude_ids))
         return "/photo.jpg", "id-123", tmp_path, ["Alice"]
 

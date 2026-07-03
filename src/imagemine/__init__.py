@@ -2,6 +2,7 @@
 
 from ._db import init_db
 from ._pipeline import PipelineConfig, PipelineResult, run_pipeline
+from ._progress import NullProgressReporter
 from .errors import (
     DescriptionError,
     GenerationError,
@@ -14,6 +15,7 @@ __all__ = [
     "DescriptionError",
     "GenerationError",
     "InputError",
+    "NullProgressReporter",
     "PipelineConfig",
     "PipelineError",
     "PipelineResult",

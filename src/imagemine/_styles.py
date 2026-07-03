@@ -237,24 +237,36 @@ def export_styles(conn: sqlite3.Connection, path: pathlib.Path) -> int:
     return len(entries)
 
 
-def import_styles(conn: sqlite3.Connection, path: pathlib.Path) -> int:
-    """Load styles from a JSON list written by export_styles; return the count."""
-    entries = json.loads(path.read_text())
+def _validate_style_entries(entries: object) -> list[tuple[str, str]]:
+    """Validate style import JSON before mutating the database."""
     if not isinstance(entries, list):
         msg = "Style file must contain a JSON list of {name, description} objects"
         raise TypeError(msg)
-    imported = 0
+
+    validated: list[tuple[str, str]] = []
     for entry in entries:
         match entry:
             case {"name": str(name), "description": str(description)} if (
                 name.strip() and description.strip()
             ):
-                add_style(conn, name.strip(), description.strip())
-                imported += 1
+                validated.append((name.strip(), description.strip()))
             case _:
                 msg = f"Invalid style entry: {entry!r}"
                 raise ValueError(msg)
-    return imported
+    return validated
+
+
+def import_styles(conn: sqlite3.Connection, path: pathlib.Path) -> int:
+    """Load styles from a JSON list written by export_styles; return the count."""
+    entries = json.loads(path.read_text())
+    validated = _validate_style_entries(entries)
+    conn.executemany(
+        "INSERT OR REPLACE INTO styles (name, description, used_count)"
+        " VALUES (?, ?, COALESCE((SELECT used_count FROM styles WHERE name = ?), 0))",
+        ((name, description, name) for name, description in validated),
+    )
+    conn.commit()
+    return len(validated)
 
 
 def _run_export_styles(conn: sqlite3.Connection, raw_path: str) -> None:

@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import sqlite3
@@ -8,6 +7,8 @@ from ._styles import STYLES
 
 if TYPE_CHECKING:
     import pathlib
+
+RunUpdateValue = str | float | int | None
 
 RUN_COLUMNS: frozenset[str] = frozenset(
     {
@@ -144,7 +145,9 @@ def insert_run(conn: sqlite3.Connection, input_file_path: str) -> int:
     return cur.lastrowid
 
 
-def update_run(conn: sqlite3.Connection, run_id: int, **kwargs: str | float) -> None:
+def update_run(conn: sqlite3.Connection, run_id: int, **kwargs: RunUpdateValue) -> None:
+    if not kwargs:
+        return
     if unknown := set(kwargs) - RUN_COLUMNS:
         msg = f"Unknown runs column(s): {', '.join(sorted(unknown))}"
         raise ValueError(msg)
@@ -190,13 +193,14 @@ def lookup_description(
 def get_run_source(
     conn: sqlite3.Connection,
     run_id: int,
-) -> tuple[str | None, str | None] | None:
-    """Return (input_file_path, generated_description) for a run, or None."""
+) -> tuple[str | None, str | None, str | None] | None:
+    """Return (input_file_path, generated_description, model) for a run, or None."""
     row = conn.execute(
-        "SELECT input_file_path, generated_description FROM runs WHERE id = ?",
+        "SELECT input_file_path, generated_description, description_model_name"
+        " FROM runs WHERE id = ?",
         (run_id,),
     ).fetchone()
-    return (row[0], row[1]) if row else None
+    return (row[0], row[1], row[2]) if row else None
 
 
 def get_used_album_photo_ids(conn: sqlite3.Connection) -> frozenset[str]:

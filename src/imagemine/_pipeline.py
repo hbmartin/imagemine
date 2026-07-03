@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import secrets
 import shutil
 import sqlite3
@@ -33,6 +34,8 @@ from ._generate import _run_generation
 from ._image import resize_image
 from ._styles import increment_style_count, least_used_style, random_style
 from .errors import InputError, ResizeError
+
+_IMAGE_MARKER_RE = re.compile(r"IMAGE:", flags=re.IGNORECASE)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -95,6 +98,7 @@ class ResolvedInput(NamedTuple):
     export_dir: pathlib.Path | None
     people_names: list[str]
     reused_description: str | None
+    reused_description_model: str | None
 
 
 def _validate_input(image_path: str) -> str:
@@ -120,7 +124,7 @@ def _resolve_from_run(
     if source is None:
         msg = f"Run {run_id} not found in the database"
         raise InputError(msg)
-    stored_path, description = source
+    stored_path, description, description_model = source
     if not description:
         msg = f"Run {run_id} has no stored description"
         raise InputError(msg)
@@ -129,7 +133,14 @@ def _resolve_from_run(
         msg = f"Run {run_id} has no stored input path; pass an image path explicitly"
         raise InputError(msg)
     log(f"Reusing description from run {run_id}")
-    return ResolvedInput(_validate_input(path), None, None, [], description)
+    return ResolvedInput(
+        _validate_input(path),
+        None,
+        None,
+        [],
+        description,
+        description_model,
+    )
 
 
 def _pick_from_directory(conn: sqlite3.Connection, input_dir: str) -> str:
@@ -174,7 +185,7 @@ def _resolve_album_input(
     log(f"Selected: {path} (id: {photo_id})")
     if people_names:
         log(f"Characters: {', '.join(people_names)}")
-    return ResolvedInput(path, photo_id, export_dir, people_names, None)
+    return ResolvedInput(path, photo_id, export_dir, people_names, None, None)
 
 
 def _resolve_input(
@@ -188,13 +199,20 @@ def _resolve_input(
     if config.from_run is not None:
         return _resolve_from_run(conn, config.from_run, config.image_path, log)
     if config.image_path:
-        return ResolvedInput(_validate_input(config.image_path), None, None, [], None)
+        return ResolvedInput(
+            _validate_input(config.image_path),
+            None,
+            None,
+            [],
+            None,
+            None,
+        )
     if config.input_album:
         return _resolve_album_input(conn, config.input_album, photos, log)
     if config.input_dir:
         path = _pick_from_directory(conn, config.input_dir)
         log(f"Selected from directory: {path}")
-        return ResolvedInput(path, None, None, [], None)
+        return ResolvedInput(path, None, None, [], None, None)
     msg = "Provide an image path or configure INPUT_ALBUM or INPUT_DIR"
     raise InputError(msg)
 
@@ -236,24 +254,25 @@ def _step_describe(  # noqa: PLR0913
     input_path: str,
     people_names: list[str],
     reused_description: str | None,
+    reused_description_model: str | None,
     progress: ProgressReporter,
 ) -> str:
     """Generate (or reuse) and display a description via Claude."""
     console.rule("[dim]Describe[/]", style="dim")
 
     description = reused_description
+    description_model_name = reused_description_model
     if description is None and config.reuse_description:
         description = lookup_description(conn, input_path, config.claude_model)
         if description:
             console.print("  [dim]Reusing cached description from a previous run[/]")
+            description_model_name = config.claude_model
 
     if description is not None:
-        update_run(
-            conn,
-            run_id,
-            generated_description=description,
-            description_model_name=config.claude_model,
-        )
+        run_updates: dict[str, str] = {"generated_description": description}
+        if description_model_name is not None:
+            run_updates["description_model_name"] = description_model_name
+        update_run(conn, run_id, **run_updates)
         _print_description(console, description)
         return description
 
@@ -435,6 +454,7 @@ def _run_steps(  # noqa: PLR0913
         input_path=resolved.path,
         people_names=resolved.people_names,
         reused_description=resolved.reused_description,
+        reused_description_model=resolved.reused_description_model,
         progress=progress,
     )
 
@@ -446,8 +466,8 @@ def _run_steps(  # noqa: PLR0913
 
     description = _step_style(conn, console, run_id, description, config)
 
-    if "IMAGE:" in description:
-        description = description.split("IMAGE:", maxsplit=1)[1].strip()
+    if len(parts := _IMAGE_MARKER_RE.split(description, maxsplit=1)) > 1:
+        description = parts[1].strip()
 
     if config.dry_run:
         return _finish_dry_run(conn, console, run_id, description)
@@ -508,15 +528,16 @@ def run_pipeline(
     def err(msg: str) -> None:
         console.print(f"  [bold red]Error:[/] {msg}")
 
-    resolved = _resolve_input(conn, config, photos=photos, log=log)
-    if resolved.people_names:
-        mapped = apply_character_mappings(conn, resolved.people_names)
-        if mapped != resolved.people_names:
-            log(f"Characters (mapped): {', '.join(mapped)}")
-            resolved = resolved._replace(people_names=mapped)
-
+    resolved: ResolvedInput | None = None
     resized_path_holder: list[pathlib.Path] = []
     try:
+        resolved = _resolve_input(conn, config, photos=photos, log=log)
+        if resolved.people_names:
+            mapped = apply_character_mappings(conn, resolved.people_names)
+            if mapped != resolved.people_names:
+                log(f"Characters (mapped): {', '.join(mapped)}")
+                resolved = resolved._replace(people_names=mapped)
+
         run_id = insert_run(conn, resolved.path)
         try:
             result = _run_steps(
@@ -544,5 +565,5 @@ def run_pipeline(
     finally:
         for resized_path in resized_path_holder:
             resized_path.unlink(missing_ok=True)
-        if resolved.export_dir is not None:
+        if resolved is not None and resolved.export_dir is not None:
             shutil.rmtree(resolved.export_dir, ignore_errors=True)
